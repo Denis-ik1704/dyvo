@@ -1,6 +1,8 @@
 package ua.dyvo;
 
 import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.UUID;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -8,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -23,6 +26,7 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -33,6 +37,10 @@ import net.minecraft.world.entity.PathfinderMob;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.animal.Sheep;
+import net.minecraft.world.entity.decoration.Painting;
+import net.minecraft.world.entity.decoration.PaintingVariant;
 import net.minecraft.world.entity.npc.Villager;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
@@ -41,9 +49,15 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.AbstractCandleBlock;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.LadderBlock;
+import net.minecraft.world.level.block.WallTorchBlock;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
+import net.minecraftforge.registries.ForgeRegistries;
+import net.minecraftforge.registries.RegistryObject;
 
 public class SavageEntity extends PathfinderMob {
     // етапи сюжету
@@ -57,7 +71,15 @@ public class SavageEntity extends PathfinderMob {
     private static final int OFFERING = 7;  // простягає руку з деревом
     private static final int FIND_TEMPLE = 8;
     private static final int LEADING = 9;
-    private static final int DONE = 10;
+    private static final int BUILD_A = 10;     // будує храм: підлога, стіни, вівтар
+    private static final int CALL_SHEEP = 11;  // кличе гравця по другий дар
+    private static final int SHEEP_OFFER = 12; // тримає вівцю
+    private static final int NEED_WOOD = 13;   // просить дерево
+    private static final int THANKS = 14;      // радіє і питає про дім
+    private static final int WAIT_HOUSE = 15;  // чекає на дім для богів
+    private static final int BUILD_B = 16;     // дах і двері храму
+    private static final int FINAL_CALL = 17;  // кличе гравця до готового храму
+    private static final int FINISHED = 18;
 
     // швидкості (базове значення атрибута). SNEAK ≈ 1.7 блока/с (0.04). Хочете швидше чи повільніше — міняйте це число.
     private static final double SPEED_SNEAK = 0.04;
@@ -68,8 +90,9 @@ public class SavageEntity extends PathfinderMob {
 
     private static final EntityDataAccessor<Boolean> DATA_CAPTIVE =
             SynchedEntityData.defineId(SavageEntity.class, EntityDataSerializers.BOOLEAN);
-    private static final EntityDataAccessor<Boolean> DATA_OFFER =
-            SynchedEntityData.defineId(SavageEntity.class, EntityDataSerializers.BOOLEAN);
+    // 0 — нічого, 1 — тримає колоду, 2 — тримає вівцю
+    private static final EntityDataAccessor<Integer> DATA_OFFER =
+            SynchedEntityData.defineId(SavageEntity.class, EntityDataSerializers.INT);
 
     private int stage = CAPTIVE;
     private int timer = 0;
@@ -81,6 +104,12 @@ public class SavageEntity extends PathfinderMob {
     private final List<ItemStack> gifts = new ArrayList<>();
     private ArrayDeque<BlockPos> chopQueue;
     private final Map<Item, Integer> chopped = new LinkedHashMap<>();
+    private int buildIdx = 0;
+    private boolean cleared = false;
+    private int woodPoints = 0;
+    private UUID sheepId;
+    private Sheep sheep;
+    private List<Plan> plan;
     private int side = 1;
     private int stuck = 0;
     private int lastBreak = -100;
@@ -107,7 +136,7 @@ public class SavageEntity extends PathfinderMob {
     protected void defineSynchedData() {
         super.defineSynchedData();
         entityData.define(DATA_CAPTIVE, true);
-        entityData.define(DATA_OFFER, false);
+        entityData.define(DATA_OFFER, 0);
     }
 
     public boolean isCaptive() {
@@ -115,6 +144,10 @@ public class SavageEntity extends PathfinderMob {
     }
 
     public boolean isOffering() {
+        return entityData.get(DATA_OFFER) > 0;
+    }
+
+    public int offerKind() {
         return entityData.get(DATA_OFFER);
     }
 
@@ -150,18 +183,25 @@ public class SavageEntity extends PathfinderMob {
             case CAPTIVE -> free();
             case WAITING -> say("Яви мені чудо! Запали вогонь або розлий воду біля мене.");
             case OFFERING -> giveGifts(player);
-            case DONE -> say("Тут буде наш храм, о великий боже!");
+            case SHEEP_OFFER -> giveSheep(player);
+            case NEED_WOOD -> takeWood(player, held);
+            case WAIT_HOUSE -> say(HOUSE_RULES);
+            case BUILD_A, BUILD_B -> say("Я будую наш храм, о боже. Займайся своїми божими справами!");
+            case FINISHED -> say("Храм твій, о великий боже!");
             default -> say("Зачекай, мій боже, я працюю для тебе...");
         }
         return InteractionResult.CONSUME;
     }
+
+    private static final String HOUSE_RULES = "Збудуй собі дім, о боже! Усередині щонайменше 6 на 6 блоків, "
+            + "стіни й дах без щілин, а ще верстак, піч і двері.";
 
     private void giveGifts(Player player) {
         for (ItemStack stack : gifts) {
             if (!player.getInventory().add(stack)) player.drop(stack, false);
         }
         gifts.clear();
-        entityData.set(DATA_OFFER, false);
+        entityData.set(DATA_OFFER, 0);
         level().playSound(null, blockPosition(), SoundEvents.ITEM_PICKUP, SoundSource.NEUTRAL, 1.0F, 1.0F);
         say("Прийми цей дар, о боже!");
         setStage(FIND_TEMPLE);
@@ -201,6 +241,26 @@ public class SavageEntity extends PathfinderMob {
             }
             case FIND_TEMPLE -> tickFindTemple();
             case LEADING -> tickLeading();
+            case BUILD_A -> tickBuild(false);
+            case CALL_SHEEP -> tickCallSheep();
+            case SHEEP_OFFER -> holdSheep();
+            case NEED_WOOD -> {
+                if (timer % 600 == 599) say("Мені не вистачає дерева, о боже. Принеси, будь ласка!");
+            }
+            case THANKS -> {
+                if (timer == 60) say(HOUSE_RULES);
+                if (timer >= 100) setStage(WAIT_HOUSE);
+            }
+            case WAIT_HOUSE -> {
+                if (timer % 40 == 0 && houseBuilt()) {
+                    say("Яка чудова оселя! Тепер я добудую наш храм.");
+                    setStage(BUILD_B);
+                } else if (timer % 2400 == 2399) {
+                    say(HOUSE_RULES);
+                }
+            }
+            case BUILD_B -> tickBuild(true);
+            case FINAL_CALL -> tickFinalCall();
             default -> { }
         }
     }
@@ -280,7 +340,7 @@ public class SavageEntity extends PathfinderMob {
                 moveTo(player.getX() + 2.0, player.getY(), player.getZ(), getYRot(), 0.0F);
             }
             getNavigation().stop();
-            entityData.set(DATA_OFFER, true);
+            entityData.set(DATA_OFFER, 1);
             say("Ось мій перший дар тобі, о боже! Торкнись моєї руки.");
             setStage(OFFERING);
         }
@@ -314,11 +374,16 @@ public class SavageEntity extends PathfinderMob {
             getNavigation().stop();
             setSpeed(SPEED_WORK);
             say("Ось це місце, де буде наш храм!");
-            setStage(DONE);
+            say("Я його побудую, а ти, о великий боже, займайся своїми божими справами.");
+            setStage(BUILD_A);
         }
     }
 
     // ---------------------------------------------------------------- допоміжне
+
+    private record Plan(BlockPos pos, BlockState state) { }
+
+    private static final int WOOD_NEEDED = 64; // колода = 4 очки, дошка = 1
 
     private static final int FREE = 0;
     private static final int JUMP = 1;
@@ -443,6 +508,334 @@ public class SavageEntity extends PathfinderMob {
             moveTo(x + 0.5, y, z + 0.5, getYRot(), 0.0F);
         }
         stuck = 0;
+    }
+
+    // ============================================================ храм
+
+    private void tickBuild(boolean phaseB) {
+        if (site == null) return;
+        if (!cleared) {
+            moveTo(site.getX() + 0.5, site.getY(), site.getZ() + 0.5, getYRot(), 0.0F);
+            clearArea();
+            cleared = true;
+        }
+        if (plan == null) plan = phaseB ? planB() : planA();
+        if (timer % 3 != 0) return;
+        if (buildIdx >= plan.size()) {
+            plan = null;
+            buildIdx = 0;
+            if (phaseB) {
+                setStage(FINAL_CALL);
+            } else {
+                hangPaintings();
+                say("Стіни стоять! Але мені потрібна твоя поміч, о боже...");
+                setStage(CALL_SHEEP);
+            }
+            return;
+        }
+        Plan p = plan.get(buildIdx++);
+        level().setBlock(p.pos(), p.state(), 3);
+        swing(InteractionHand.MAIN_HAND);
+        if (buildIdx % 6 == 0) {
+            level().playSound(null, p.pos(), SoundEvents.STONE_PLACE, SoundSource.BLOCKS, 1.0F, 0.9F);
+        }
+    }
+
+    private void clearArea() {
+        int cx = site.getX();
+        int cz = site.getZ();
+        int y0 = site.getY();
+        for (int dx = -4; dx <= 4; dx++) {
+            for (int dz = -4; dz <= 4; dz++) {
+                for (int y = y0; y <= y0 + 8; y++) {
+                    BlockPos p = new BlockPos(cx + dx, y, cz + dz);
+                    if (!level().getBlockState(p).isAir()) level().setBlock(p, Blocks.AIR.defaultBlockState(), 3);
+                }
+            }
+        }
+    }
+
+    private static int hash(int x, int y, int z) {
+        return Math.floorMod(x * 73856093 ^ y * 19349663 ^ z * 83492791, 100);
+    }
+
+    /** Старий мшистий мур: цегла, тріщини, мох і світлі латки кругляка. */
+    private static BlockState wallBlock(int x, int y, int z) {
+        int h = hash(x, y, z);
+        if (h < 14) return Blocks.MOSSY_STONE_BRICKS.defaultBlockState();
+        if (h < 24) return Blocks.CRACKED_STONE_BRICKS.defaultBlockState();
+        if (h < 31) return Blocks.COBBLESTONE.defaultBlockState();
+        if (h < 37) return Blocks.MOSSY_COBBLESTONE.defaultBlockState();
+        return Blocks.STONE_BRICKS.defaultBlockState();
+    }
+
+    private static BlockState floorBlock(int x, int z) {
+        int h = hash(x, 0, z);
+        if (h < 40) return Blocks.MOSSY_COBBLESTONE.defaultBlockState();
+        if (h < 80) return Blocks.COBBLESTONE.defaultBlockState();
+        return Blocks.MOSSY_STONE_BRICKS.defaultBlockState();
+    }
+
+    /** Храм 9×9, стіни заввишки 6. Фаза A — камінь, вівтар, вікно, факели. */
+    private List<Plan> planA() {
+        List<Plan> l = new ArrayList<>();
+        int cx = site.getX();
+        int cz = site.getZ();
+        int y0 = site.getY();
+        BlockState pillar = Blocks.CHISELED_STONE_BRICKS.defaultBlockState();
+        for (int dz = -4; dz <= 4; dz++) {
+            for (int dx = -4; dx <= 4; dx++) {
+                l.add(new Plan(new BlockPos(cx + dx, y0 - 1, cz + dz), floorBlock(cx + dx, cz + dz)));
+            }
+        }
+        for (int layer = 0; layer <= 6; layer++) {
+            for (int dz = -4; dz <= 4; dz++) {
+                for (int dx = -4; dx <= 4; dx++) {
+                    if (Math.abs(dx) != 4 && Math.abs(dz) != 4) continue;
+                    boolean corner = Math.abs(dx) == 4 && Math.abs(dz) == 4;
+                    if (!corner && layer > 5) continue;
+                    if (dx == 0 && dz == 4 && layer <= 1) continue; // дверний проріз
+                    BlockState st = corner ? pillar : wallBlock(cx + dx, y0 + layer, cz + dz);
+                    if (dx == 0 && dz == -4 && (layer == 2 || layer == 3)) st = Blocks.GLASS_PANE.defaultBlockState();
+                    l.add(new Plan(new BlockPos(cx + dx, y0 + layer, cz + dz), st));
+                }
+            }
+        }
+        // вівтар із різьбленого каменю під вікном і свічка на ньому
+        l.add(new Plan(new BlockPos(cx, y0, cz - 3), Blocks.CHISELED_STONE_BRICKS.defaultBlockState()));
+        l.add(new Plan(new BlockPos(cx, y0 + 1, cz - 3),
+                Blocks.CANDLE.defaultBlockState().setValue(AbstractCandleBlock.LIT, true)));
+        // факели над малюнками на західній стіні
+        for (int dz = -2; dz <= 2; dz += 2) {
+            l.add(new Plan(new BlockPos(cx - 3, y0 + 4, cz + dz),
+                    Blocks.WALL_TORCH.defaultBlockState().setValue(WallTorchBlock.FACING, Direction.EAST)));
+        }
+        return l;
+    }
+
+    /** Фаза B — з дерева: двері, драбина, балкон із перилами, дах. */
+    private List<Plan> planB() {
+        List<Plan> l = new ArrayList<>();
+        int cx = site.getX();
+        int cz = site.getZ();
+        int y0 = site.getY();
+        BlockState planks = Blocks.SPRUCE_PLANKS.defaultBlockState();
+        BlockState door = Blocks.SPRUCE_DOOR.defaultBlockState().setValue(DoorBlock.FACING, Direction.SOUTH);
+        l.add(new Plan(new BlockPos(cx, y0, cz + 4), door.setValue(DoorBlock.HALF, DoubleBlockHalf.LOWER)));
+        l.add(new Plan(new BlockPos(cx, y0 + 1, cz + 4), door.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER)));
+        // драбина вздовж південної стіни веде на балкон
+        for (int y = 0; y <= 4; y++) {
+            l.add(new Plan(new BlockPos(cx + 3, y0 + y, cz + 3),
+                    Blocks.LADDER.defaultBlockState().setValue(LadderBlock.FACING, Direction.NORTH)));
+        }
+        // балкон уздовж східної стіни (без клітинки з драбиною)
+        for (int dz = -3; dz <= 3; dz++) {
+            for (int dx = 2; dx <= 3; dx++) {
+                if (dx == 3 && dz == 3) continue;
+                l.add(new Plan(new BlockPos(cx + dx, y0 + 3, cz + dz), planks));
+            }
+        }
+        for (int dz = -3; dz <= 3; dz++) {
+            l.add(new Plan(new BlockPos(cx + 1, y0 + 4, cz + dz), Blocks.SPRUCE_FENCE.defaultBlockState()));
+        }
+        // дах
+        for (int dz = -4; dz <= 4; dz++) {
+            for (int dx = -4; dx <= 4; dx++) {
+                if (Math.abs(dx) == 4 && Math.abs(dz) == 4) continue;
+                l.add(new Plan(new BlockPos(cx + dx, y0 + 6, cz + dz), planks));
+            }
+        }
+        return l;
+    }
+
+    // ----------------------------------------------------------- настінні малюнки
+
+    private void hangPaintings() {
+        int cx = site.getX();
+        int cz = site.getZ();
+        int y0 = site.getY();
+        int wx = cx - 3; // клітинка перед західною стіною, малюнки дивляться на схід
+        hang(DyvoMod.PAINT_TRAP, wx, y0 + 1, cz - 3);
+        hang(DyvoMod.PAINT_DROP, wx, y0 + 2, cz);
+        hang(DyvoMod.PAINT_MOUTH, wx, y0 + 2, cz + 2);
+    }
+
+    /** Малюнки більші за блок «центруються» по-різному, тому пробуємо кілька зсувів. */
+    private void hang(RegistryObject<PaintingVariant> variant, int x, int y, int z) {
+        Holder<PaintingVariant> holder = ForgeRegistries.PAINTING_VARIANTS.getHolder(variant.get()).orElse(null);
+        if (holder == null) return;
+        int[][] offsets = {{0, 0}, {0, 1}, {0, -1}, {1, 0}, {1, 1}, {1, -1}, {-1, 0}, {-1, 1}, {-1, -1}};
+        for (int[] o : offsets) {
+            Painting p = new Painting(level(), new BlockPos(x, y + o[0], z + o[1]), Direction.EAST, holder);
+            if (p.survives()) {
+                level().addFreshEntity(p);
+                return;
+            }
+        }
+    }
+
+    private void sayAll(String text) {
+        if (!(level() instanceof ServerLevel server)) return;
+        Component message = Component.literal("§6<Дикун> §f" + text);
+        for (ServerPlayer p : server.players()) p.sendSystemMessage(message);
+    }
+
+    private void tickCallSheep() {
+        if (timer % 400 == 1) {
+            sayAll("О великий боже! Прийди до мене, я маю для тебе другий дар!");
+        }
+        if (level().getNearestPlayer(this, 8.0) != null) {
+            spawnSheep();
+            entityData.set(DATA_OFFER, 2);
+            say("Другий дар — ця вівця, о боже! Торкнись моєї руки, щоб прийняти її.");
+            setStage(SHEEP_OFFER);
+        }
+    }
+
+    private void spawnSheep() {
+        if (!(level() instanceof ServerLevel sl)) return;
+        if (sheep == null && sheepId != null) {
+            Entity e = sl.getEntity(sheepId);
+            if (e instanceof Sheep sh) sheep = sh;
+        }
+        if (sheep == null || !sheep.isAlive()) {
+            Sheep s = EntityType.SHEEP.create(sl);
+            if (s == null) return;
+            s.setNoAi(true);
+            s.setNoGravity(true);
+            s.setInvulnerable(true);
+            s.setPersistenceRequired();
+            sl.addFreshEntity(s);
+            sheep = s;
+            sheepId = s.getUUID();
+        }
+    }
+
+    /** Вівця висить у нього перед грудьми, ніби в руках. */
+    private void holdSheep() {
+        spawnSheep();
+        if (sheep == null) return;
+        double rad = Math.toRadians(yBodyRot);
+        sheep.moveTo(getX() - Math.sin(rad) * 1.0, getY() + 0.9, getZ() + Math.cos(rad) * 1.0, yBodyRot, 0.0F);
+        sheep.setDeltaMovement(0, 0, 0);
+        if (timer % 400 == 399) say("Прийми вівцю, о боже! Торкнись моєї руки.");
+    }
+
+    private void giveSheep(Player player) {
+        if (sheep != null) {
+            sheep.setNoAi(false);
+            sheep.setNoGravity(false);
+            sheep.setInvulnerable(false);
+            sheep.moveTo(player.getX(), player.getY(), player.getZ(), player.getYRot(), 0.0F);
+        }
+        sheep = null;
+        sheepId = null;
+        entityData.set(DATA_OFFER, 0);
+        level().playSound(null, blockPosition(), SoundEvents.SHEEP_AMBIENT, SoundSource.NEUTRAL, 1.0F, 1.0F);
+        say("Це твоя вівця. А мені, о боже, не вистачає дерева на дах і двері.");
+        say("Принеси дерево і торкнись мене ним: колод 16 або 64 дошки.");
+        setStage(NEED_WOOD);
+    }
+
+    private void takeWood(Player player, ItemStack held) {
+        int per = held.is(ItemTags.LOGS) ? 4 : held.is(ItemTags.PLANKS) ? 1 : 0;
+        if (per == 0) {
+            say("Мені потрібне дерево: колоди чи дошки. Візьми їх у руку й торкнись мене.");
+            return;
+        }
+        woodPoints += per * held.getCount();
+        if (!player.getAbilities().instabuild) held.setCount(0);
+        if (woodPoints >= WOOD_NEEDED) {
+            say("Дерево! Ти найщедріший з богів!");
+            setStage(THANKS);
+        } else {
+            int left = WOOD_NEEDED - woodPoints;
+            say("Дякую! Ще трохи: не вистачає десь " + Math.max(1, left / 4) + " колод.");
+        }
+    }
+
+    private void tickFinalCall() {
+        if (timer % 400 == 1) sayAll("О великий боже! Храм готовий! Прийди до мене!");
+        if (level().getNearestPlayer(this, 10.0) != null) {
+            say("Ось наш храм, о боже! Тут тебе вічно шануватимуть.");
+            setStage(FINISHED);
+        }
+    }
+
+    // --------------------------------------------------- дім для богів
+
+    private boolean houseBuilt() {
+        if (!(level() instanceof ServerLevel sl)) return false;
+        for (ServerPlayer p : sl.players()) {
+            if (p.distanceToSqr(this) > 120.0 * 120.0) continue;
+            BlockPos c = p.blockPosition();
+            int checked = 0;
+            for (BlockPos t : BlockPos.betweenClosed(c.offset(-24, -6, -24), c.offset(24, 8, 24))) {
+                if (!sl.getBlockState(t).is(Blocks.CRAFTING_TABLE)) continue;
+                if (roomAround(t.immutable())) return true;
+                if (++checked > 6) break;
+            }
+        }
+        return false;
+    }
+
+    private boolean passable(BlockPos p) {
+        BlockState st = level().getBlockState(p);
+        return st.getCollisionShape(level(), p).isEmpty() && !st.is(BlockTags.DOORS);
+    }
+
+    private boolean roomAround(BlockPos table) {
+        for (Direction d : Direction.values()) {
+            BlockPos start = table.relative(d);
+            if (!passable(start)) continue;
+            Set<BlockPos> room = new HashSet<>();
+            Deque<BlockPos> open = new ArrayDeque<>();
+            room.add(start);
+            open.add(start);
+            boolean leaked = false;
+            while (!open.isEmpty()) {
+                BlockPos p = open.poll();
+                if (room.size() > 1500) {
+                    leaked = true;
+                    break;
+                }
+                for (Direction dir : Direction.values()) {
+                    BlockPos n = p.relative(dir);
+                    if (room.contains(n) || !passable(n)) continue;
+                    room.add(n);
+                    open.add(n);
+                }
+            }
+            if (leaked || !has6x6(room)) continue;
+            boolean furnace = false;
+            boolean door = false;
+            for (BlockPos p : room) {
+                for (Direction dir : Direction.values()) {
+                    BlockState st = level().getBlockState(p.relative(dir));
+                    if (st.is(Blocks.FURNACE) || st.is(Blocks.BLAST_FURNACE) || st.is(Blocks.SMOKER)) furnace = true;
+                    if (st.is(BlockTags.DOORS)) door = true;
+                }
+                if (furnace && door) return true;
+            }
+        }
+        return false;
+    }
+
+    /** Чи є всередині кімнати площа 6×6 з висотою 2 блоки. */
+    private static boolean has6x6(Set<BlockPos> room) {
+        for (BlockPos p : room) {
+            boolean ok = true;
+            for (int dx = 0; dx < 6 && ok; dx++) {
+                for (int dz = 0; dz < 6; dz++) {
+                    if (!room.contains(p.offset(dx, 0, dz)) || !room.contains(p.offset(dx, 1, dz))) {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if (ok) return true;
+        }
+        return false;
     }
 
     private void placeAltar() {
@@ -623,6 +1016,10 @@ public class SavageEntity extends PathfinderMob {
         ListTag list = new ListTag();
         for (ItemStack s : gifts) list.add(s.save(new CompoundTag()));
         tag.put("DyvoGifts", list);
+        tag.putInt("DyvoBuildIdx", buildIdx);
+        tag.putBoolean("DyvoCleared", cleared);
+        tag.putInt("DyvoWood", woodPoints);
+        if (sheepId != null) tag.putUUID("DyvoSheep", sheepId);
     }
 
     @Override
@@ -636,8 +1033,12 @@ public class SavageEntity extends PathfinderMob {
         gifts.clear();
         ListTag list = tag.getList("DyvoGifts", Tag.TAG_COMPOUND);
         for (int i = 0; i < list.size(); i++) gifts.add(ItemStack.of(list.getCompound(i)));
+        buildIdx = tag.getInt("DyvoBuildIdx");
+        cleared = tag.getBoolean("DyvoCleared");
+        woodPoints = tag.getInt("DyvoWood");
+        if (tag.hasUUID("DyvoSheep")) sheepId = tag.getUUID("DyvoSheep");
         entityData.set(DATA_CAPTIVE, stage == CAPTIVE);
-        entityData.set(DATA_OFFER, stage == OFFERING);
+        entityData.set(DATA_OFFER, stage == OFFERING ? 1 : stage == SHEEP_OFFER ? 2 : 0);
         if (stage == LEADING) setSpeed(SPEED_SNEAK);
         if (stage == WAITING || stage == FREED) before = null;
         if (stage == LEADING && site == null) stage = FIND_TEMPLE;
