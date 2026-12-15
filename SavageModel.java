@@ -19,11 +19,21 @@ public class SavageModel extends EntityModel<SavageEntity> {
     private final ModelPart root;
     private final ModelPart head;
     private final ModelPart trap;
+    private final ModelPart rightArm;
+    private final ModelPart leftArm;
+    private final ModelPart rightLeg;
+    private final ModelPart leftLeg;
+    private final ModelPart gift;
 
     public SavageModel(ModelPart root) {
         this.root = root;
         this.head = root.getChild("head");
         this.trap = root.getChild("trap");
+        this.rightArm = root.getChild("right_arm");
+        this.leftArm = root.getChild("left_arm");
+        this.rightLeg = root.getChild("right_leg");
+        this.leftLeg = root.getChild("left_leg");
+        this.gift = rightArm.getChild("gift");
     }
 
     public static LayerDefinition createLayer() {
@@ -41,11 +51,14 @@ public class SavageModel extends EntityModel<SavageEntity> {
                 .texOffs(196, 0).addBox(-6.0F, -8.0F, -5.0F, 12.0F, 4.0F, 9.0F)
                 .texOffs(0, 28).addBox(-4.0F, 4.0F, -8.0F, 8.0F, 5.0F, 3.0F),
                 PartPose.offsetAndRotation(0.0F, 0.0F, -9.0F, 0.0F, 0.0F, 0.0F));
-        root.addOrReplaceChild("right_arm", CubeListBuilder.create()
+        PartDefinition rightArmDef = root.addOrReplaceChild("right_arm", CubeListBuilder.create()
                 .texOffs(22, 28).addBox(-4.0F, -3.0F, -4.0F, 8.0F, 13.0F, 8.0F)
                 .texOffs(54, 28).addBox(-3.0F, 10.0F, -3.0F, 6.0F, 11.0F, 6.0F)
                 .texOffs(78, 28).addBox(-4.0F, 21.0F, -5.0F, 8.0F, 3.0F, 8.0F),
                 PartPose.offsetAndRotation(-13.0F, 0.0F, -4.0F, 0.0F, 0.0F, 0.0F));
+        rightArmDef.addOrReplaceChild("gift", CubeListBuilder.create()
+                .texOffs(0, 100).addBox(-2.5F, 23.0F, -2.5F, 5.0F, 5.0F, 5.0F),
+                PartPose.ZERO);
         root.addOrReplaceChild("left_arm", CubeListBuilder.create()
                 .texOffs(110, 28).addBox(-4.0F, -3.0F, -4.0F, 8.0F, 13.0F, 8.0F)
                 .texOffs(142, 28).addBox(-3.0F, 10.0F, -3.0F, 6.0F, 11.0F, 6.0F)
@@ -82,6 +95,13 @@ public class SavageModel extends EntityModel<SavageEntity> {
         head.yRot = yaw * ((float) Math.PI / 180F);
         head.xRot = headPitch * ((float) Math.PI / 180F);
         trap.visible = entity.isCaptive();
+        boolean offering = entity.isOffering();
+        gift.visible = offering;
+        float swing = (float) Math.cos(limbSwing * 0.6662F) * 1.2F * limbSwingAmount;
+        rightLeg.xRot = swing;
+        leftLeg.xRot = -swing;
+        leftArm.xRot = -swing * 0.6F;
+        rightArm.xRot = offering ? -1.45F : swing * 0.6F;
     }
 
     @Override
