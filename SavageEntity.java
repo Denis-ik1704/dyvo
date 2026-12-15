@@ -10,7 +10,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Holder;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -39,8 +38,8 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.animal.Sheep;
+import net.minecraft.world.entity.decoration.ItemFrame;
 import net.minecraft.world.entity.decoration.Painting;
-import net.minecraft.world.entity.decoration.PaintingVariant;
 import net.minecraft.world.entity.npc.Villager;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
@@ -49,6 +48,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.AbstractCandleBlock;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CandleBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.WallTorchBlock;
@@ -56,8 +56,6 @@ import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
-import net.minecraftforge.registries.ForgeRegistries;
-import net.minecraftforge.registries.RegistryObject;
 
 public class SavageEntity extends PathfinderMob {
     // етапи сюжету
@@ -104,6 +102,7 @@ public class SavageEntity extends PathfinderMob {
     private final List<ItemStack> gifts = new ArrayList<>();
     private ArrayDeque<BlockPos> chopQueue;
     private final Map<Item, Integer> chopped = new LinkedHashMap<>();
+    private boolean decorated = false;
     private int buildIdx = 0;
     private boolean cleared = false;
     private int woodPoints = 0;
@@ -262,6 +261,10 @@ public class SavageEntity extends PathfinderMob {
             case BUILD_B -> tickBuild(true);
             case FINAL_CALL -> tickFinalCall();
             default -> { }
+        }
+        if (!decorated && cleared && site != null && stage >= CALL_SHEEP && timer % 20 == 5) {
+            hangFrames();
+            decorated = true;
         }
     }
 
@@ -527,7 +530,8 @@ public class SavageEntity extends PathfinderMob {
             if (phaseB) {
                 setStage(FINAL_CALL);
             } else {
-                hangPaintings();
+                hangFrames();
+                decorated = true;
                 say("Стіни стоять! Але мені потрібна твоя поміч, о боже...");
                 setStage(CALL_SHEEP);
             }
@@ -638,6 +642,10 @@ public class SavageEntity extends PathfinderMob {
         for (int dz = -3; dz <= 3; dz++) {
             l.add(new Plan(new BlockPos(cx + 1, y0 + 4, cz + dz), Blocks.SPRUCE_FENCE.defaultBlockState()));
         }
+        for (int dz = -3; dz <= 3; dz += 2) {
+            l.add(new Plan(new BlockPos(cx + 1, y0 + 5, cz + dz), Blocks.CANDLE.defaultBlockState()
+                    .setValue(CandleBlock.CANDLES, 2).setValue(AbstractCandleBlock.LIT, true)));
+        }
         // дах
         for (int dz = -4; dz <= 4; dz++) {
             for (int dx = -4; dx <= 4; dx++) {
@@ -648,30 +656,60 @@ public class SavageEntity extends PathfinderMob {
         return l;
     }
 
-    // ----------------------------------------------------------- настінні малюнки
+    // ----------------------------------------------------------- невидимі рамки
 
-    private void hangPaintings() {
+    /** Невидимі рамки з ліжком, редстоуном і хлібом на західній стіні та багато свічок. */
+    private void hangFrames() {
+        if (site == null) return;
         int cx = site.getX();
         int cz = site.getZ();
         int y0 = site.getY();
-        int wx = cx - 3; // клітинка перед західною стіною, малюнки дивляться на схід
-        hang(DyvoMod.PAINT_TRAP, wx, y0 + 1, cz - 3);
-        hang(DyvoMod.PAINT_DROP, wx, y0 + 2, cz);
-        hang(DyvoMod.PAINT_MOUTH, wx, y0 + 2, cz + 2);
+
+        // малюнки зі старої версії мода більше не потрібні
+        for (Painting p : level().getEntitiesOfClass(Painting.class,
+                new AABB(cx - 5, y0 - 1, cz - 5, cx + 6, y0 + 8, cz + 6))) {
+            p.discard();
+        }
+
+        int wx = cx - 3; // клітинка перед західною стіною, рамки дивляться на схід
+        frame(wx, y0 + 2, cz - 2, new ItemStack(Items.RED_BED));
+        frame(wx, y0 + 2, cz, new ItemStack(Items.REDSTONE));
+        frame(wx, y0 + 2, cz + 2, new ItemStack(Items.BREAD));
+
+        // свічки: на вівтарі, вздовж північної стіни, біля вівтаря і по кутах
+        level().setBlock(new BlockPos(cx, y0 + 1, cz - 3), Blocks.CANDLE.defaultBlockState()
+                .setValue(CandleBlock.CANDLES, 4).setValue(AbstractCandleBlock.LIT, true), 3);
+        for (int dx = -3; dx <= 3; dx++) {
+            if (dx != 0) putCandle(cx + dx, y0, cz - 3, 1 + hash(cx + dx, y0, cz) % 4);
+        }
+        putCandle(cx - 1, y0, cz - 2, 3);
+        putCandle(cx + 1, y0, cz - 2, 3);
+        putCandle(cx - 3, y0, cz - 1, 2);
+        putCandle(cx - 3, y0, cz + 1, 2);
+        putCandle(cx - 3, y0, cz + 3, 4);
+        putCandle(cx - 2, y0, cz + 3, 2);
+        putCandle(cx + 2, y0, cz + 3, 2);
+        putCandle(cx + 3, y0, cz - 2, 3);
+        putCandle(cx + 3, y0, cz - 1, 1);
     }
 
-    /** Малюнки більші за блок «центруються» по-різному, тому пробуємо кілька зсувів. */
-    private void hang(RegistryObject<PaintingVariant> variant, int x, int y, int z) {
-        Holder<PaintingVariant> holder = ForgeRegistries.PAINTING_VARIANTS.getHolder(variant.get()).orElse(null);
-        if (holder == null) return;
-        int[][] offsets = {{0, 0}, {0, 1}, {0, -1}, {1, 0}, {1, 1}, {1, -1}, {-1, 0}, {-1, 1}, {-1, -1}};
-        for (int[] o : offsets) {
-            Painting p = new Painting(level(), new BlockPos(x, y + o[0], z + o[1]), Direction.EAST, holder);
-            if (p.survives()) {
-                level().addFreshEntity(p);
-                return;
-            }
-        }
+    private void putCandle(int x, int y, int z, int count) {
+        BlockPos p = new BlockPos(x, y, z);
+        if (!level().getBlockState(p).isAir()) return;
+        if (!level().getBlockState(p.below()).isFaceSturdy(level(), p.below(), Direction.UP)) return;
+        level().setBlock(p, Blocks.CANDLE.defaultBlockState()
+                .setValue(CandleBlock.CANDLES, Math.max(1, Math.min(4, count)))
+                .setValue(AbstractCandleBlock.LIT, true), 3);
+    }
+
+    private void frame(int x, int y, int z, ItemStack stack) {
+        BlockPos pos = new BlockPos(x, y, z);
+        if (!level().getEntitiesOfClass(ItemFrame.class, new AABB(pos)).isEmpty()) return;
+        ItemFrame f = new ItemFrame(level(), pos, Direction.EAST);
+        f.setItem(stack);
+        f.setInvisible(true);
+        f.setInvulnerable(true);
+        if (f.survives()) level().addFreshEntity(f);
     }
 
     private void sayAll(String text) {
@@ -1017,6 +1055,7 @@ public class SavageEntity extends PathfinderMob {
         for (ItemStack s : gifts) list.add(s.save(new CompoundTag()));
         tag.put("DyvoGifts", list);
         tag.putInt("DyvoBuildIdx", buildIdx);
+        tag.putBoolean("DyvoDecorated", decorated);
         tag.putBoolean("DyvoCleared", cleared);
         tag.putInt("DyvoWood", woodPoints);
         if (sheepId != null) tag.putUUID("DyvoSheep", sheepId);
@@ -1034,6 +1073,7 @@ public class SavageEntity extends PathfinderMob {
         ListTag list = tag.getList("DyvoGifts", Tag.TAG_COMPOUND);
         for (int i = 0; i < list.size(); i++) gifts.add(ItemStack.of(list.getCompound(i)));
         buildIdx = tag.getInt("DyvoBuildIdx");
+        decorated = tag.getBoolean("DyvoDecorated");
         cleared = tag.getBoolean("DyvoCleared");
         woodPoints = tag.getInt("DyvoWood");
         if (tag.hasUUID("DyvoSheep")) sheepId = tag.getUUID("DyvoSheep");
