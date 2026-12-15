@@ -59,8 +59,8 @@ public class SavageEntity extends PathfinderMob {
     private static final int LEADING = 9;
     private static final int DONE = 10;
 
-    // швидкості (базове значення атрибута). SNEAK ≈ швидкість гравця на шифті.
-    private static final double SPEED_SNEAK = 0.03;
+    // швидкості (базове значення атрибута). SNEAK ≈ 1.7 блока/с (0.04). Хочете швидше чи повільніше — міняйте це число.
+    private static final double SPEED_SNEAK = 0.04;
     private static final double SPEED_WORK = 0.12;
 
     private static final EntityDataAccessor<Boolean> DATA_CAPTIVE =
