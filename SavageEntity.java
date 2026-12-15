@@ -62,6 +62,9 @@ public class SavageEntity extends PathfinderMob {
     // швидкості (базове значення атрибута). SNEAK ≈ 1.7 блока/с (0.04). Хочете швидше чи повільніше — міняйте це число.
     private static final double SPEED_SNEAK = 0.04;
     private static final double SPEED_WORK = 0.12;
+    // справжня швидкість ходи в блоках за секунду
+    private static final double SPEED_LEAD_BPS = 1.7;  // коли веде гравця
+    private static final double SPEED_WALK_BPS = 4.3;  // коли йде по дерево і назад
 
     private static final EntityDataAccessor<Boolean> DATA_CAPTIVE =
             SynchedEntityData.defineId(SavageEntity.class, EntityDataSerializers.BOOLEAN);
@@ -78,6 +81,10 @@ public class SavageEntity extends PathfinderMob {
     private final List<ItemStack> gifts = new ArrayList<>();
     private ArrayDeque<BlockPos> chopQueue;
     private final Map<Item, Integer> chopped = new LinkedHashMap<>();
+    private int side = 1;
+    private int stuck = 0;
+    private int lastBreak = -100;
+    private double lastX, lastZ;
 
     public SavageEntity(EntityType<? extends PathfinderMob> type, Level level) {
         super(type, level);
@@ -223,7 +230,7 @@ public class SavageEntity extends PathfinderMob {
                 return;
             }
         }
-        walkToward(tree, 1.0);
+        stepToward(tree, SPEED_WALK_BPS);
         double dx = tree.getX() + 0.5 - getX();
         double dz = tree.getZ() + 0.5 - getZ();
         if (dx * dx + dz * dz < 9.0 || timer > 1500) {
@@ -267,7 +274,7 @@ public class SavageEntity extends PathfinderMob {
     private void tickReturning() {
         Player player = level().getNearestPlayer(this, 160.0);
         if (player == null) return;
-        walkToward(player.blockPosition(), 1.0);
+        stepToward(player.blockPosition(), SPEED_WALK_BPS);
         if (distanceTo(player) < 3.5F || timer > 1500) {
             if (distanceTo(player) >= 3.5F) {
                 moveTo(player.getX() + 2.0, player.getY(), player.getZ(), getYRot(), 0.0F);
@@ -300,7 +307,7 @@ public class SavageEntity extends PathfinderMob {
             if (timer % 200 == 0) say("Ходи за мною, о боже, я зачекаю.");
             return;
         }
-        walkToward(site, 1.0);
+        stepToward(site, SPEED_LEAD_BPS);
         double dx = site.getX() + 0.5 - getX();
         double dz = site.getZ() + 0.5 - getZ();
         if (dx * dx + dz * dz < 4.0) {
@@ -313,22 +320,129 @@ public class SavageEntity extends PathfinderMob {
 
     // ---------------------------------------------------------------- допоміжне
 
-    /** Іде до цілі короткими етапами по 14 блоків (шлях на велику відстань моб не прокладає). */
-    private void walkToward(BlockPos target, double speedMod) {
-        if (tickCount % 20 != 0) return;
+    private static final int FREE = 0;
+    private static final int JUMP = 1;
+    private static final int BLOCKED = 2;
+
+    /** Власний рух: точна швидкість, стрибки, обхід ям, ламання листя й льоду. */
+    private void stepToward(BlockPos target, double bps) {
         double dx = target.getX() + 0.5 - getX();
         double dz = target.getZ() + 0.5 - getZ();
-        double d = Math.sqrt(dx * dx + dz * dz);
-        if (d < 0.5) return;
-        BlockPos wp = target;
-        if (d > 14.0) {
-            int wx = (int) Math.floor(getX() + dx / d * 14.0);
-            int wz = (int) Math.floor(getZ() + dz / d * 14.0);
-            if (level().hasChunkAt(new BlockPos(wx, 0, wz))) {
-                wp = new BlockPos(wx, level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, wx, wz), wz);
+        double dist = Math.sqrt(dx * dx + dz * dz);
+        if (dist < 0.3) return;
+        double base = Math.atan2(dz, dx);
+
+        // чи рухаємось взагалі
+        if (tickCount % 20 == 0) {
+            double moved = Math.hypot(getX() - lastX, getZ() - lastZ);
+            stuck = moved < 0.3 ? stuck + 20 : 0;
+            lastX = getX();
+            lastZ = getZ();
+            if (stuck > 0 && stuck % 40 == 0) side = -side;
+            if (stuck >= 400) {
+                unstuck(dx / dist, dz / dist);
+                return;
             }
         }
-        getNavigation().moveTo(wp.getX() + 0.5, wp.getY(), wp.getZ() + 0.5, speedMod);
+
+        int direct = probe(base);
+        if (direct == FREE) {
+            drive(base, bps, false);
+            return;
+        }
+        if (direct == JUMP) {
+            drive(base, bps, true);
+            return;
+        }
+        if (breakAhead(base)) return;
+
+        // обхід: пробуємо кути, спершу в бік, яким уже обходили
+        int[] offs = {25, 50, 80, 110, 140, 170};
+        for (int off : offs) {
+            for (int sgn : new int[] {side, -side}) {
+                double ang = base + Math.toRadians(off * sgn);
+                int r = probe(ang);
+                if (r == FREE) {
+                    drive(ang, bps, false);
+                    return;
+                }
+                if (r == JUMP) {
+                    drive(ang, bps, true);
+                    return;
+                }
+            }
+        }
+    }
+
+    private void drive(double ang, double bps, boolean jump) {
+        double v = bps / 20.0;
+        double vy = getDeltaMovement().y;
+        if (jump && onGround()) vy = 0.45;
+        setDeltaMovement(Math.cos(ang) * v, vy, Math.sin(ang) * v);
+        hasImpulse = true;
+        float yaw = (float) (Math.toDegrees(ang) - 90.0);
+        setYRot(yaw);
+        yBodyRot = yaw;
+    }
+
+    /** FREE — крок вперед по землі; JUMP — перешкода до блока; BLOCKED — стіна, яма або вода. */
+    private int probe(double ang) {
+        double ox = Math.cos(ang) * 0.9;
+        double oz = Math.sin(ang) * 0.9;
+        AABB bb = getBoundingBox();
+        AABB ahead = bb.move(ox, 0, oz);
+        if (level().noCollision(this, ahead)) {
+            // потрібна опора не глибше блока (інакше яма)
+            if (level().noCollision(this, ahead.move(0, -1.05, 0))) return BLOCKED;
+            BlockPos fp = BlockPos.containing(getX() + ox, getY() - 0.5, getZ() + oz);
+            if (!level().getFluidState(fp).isEmpty() || !level().getFluidState(fp.above()).isEmpty()) {
+                return BLOCKED;
+            }
+            return FREE;
+        }
+        if (level().noCollision(this, ahead.move(0, 1.1, 0)) && level().noCollision(this, bb.move(0, 1.1, 0))) {
+            return JUMP;
+        }
+        return BLOCKED;
+    }
+
+    private static boolean breakable(BlockState s) {
+        return s.is(BlockTags.LEAVES) || s.is(Blocks.ICE) || s.is(Blocks.PACKED_ICE)
+                || s.is(Blocks.BLUE_ICE) || s.is(Blocks.FROSTED_ICE);
+    }
+
+    /** Ламає листя й лід попереду. true — якщо саме вони перегородили шлях. */
+    private boolean breakAhead(double ang) {
+        List<BlockPos> toBreak = new ArrayList<>();
+        for (double lat = -0.4; lat <= 0.41; lat += 0.4) {
+            for (int h = 0; h < 3; h++) {
+                double sx = getX() + Math.cos(ang) * 0.9 - Math.sin(ang) * lat;
+                double sz = getZ() + Math.sin(ang) * 0.9 + Math.cos(ang) * lat;
+                BlockPos p = BlockPos.containing(sx, getY() + 0.1 + h * 0.9, sz);
+                BlockState st = level().getBlockState(p);
+                if (st.getCollisionShape(level(), p).isEmpty()) continue;
+                if (!breakable(st)) return false;
+                if (!toBreak.contains(p)) toBreak.add(p);
+            }
+        }
+        if (toBreak.isEmpty()) return false;
+        if (tickCount - lastBreak >= 6) {
+            lastBreak = tickCount;
+            swing(InteractionHand.MAIN_HAND);
+            for (BlockPos p : toBreak) level().destroyBlock(p, false);
+        }
+        return true;
+    }
+
+    /** Крайній випадок: довго стоїть на місці — переходить на кілька блоків уперед. */
+    private void unstuck(double ux, double uz) {
+        int x = (int) Math.floor(getX() + ux * 8.0);
+        int z = (int) Math.floor(getZ() + uz * 8.0);
+        if (level().hasChunkAt(new BlockPos(x, 0, z))) {
+            int y = level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+            moveTo(x + 0.5, y, z + 0.5, getYRot(), 0.0F);
+        }
+        stuck = 0;
     }
 
     private void placeAltar() {
