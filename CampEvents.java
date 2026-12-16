@@ -12,7 +12,11 @@ import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.commands.Commands;
+import net.minecraft.commands.arguments.EntityArgument;
+import net.minecraftforge.event.RegisterCommandsEvent;
 import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.living.LivingDamageEvent;
 import net.minecraftforge.event.entity.living.LivingEntityUseItemEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
@@ -71,9 +75,11 @@ public class CampEvents {
     // ================================================================ правила богів
 
     /** Радіус, у якому дикун «бачить» гравця й карає за порушення правил. */
-    private static final double WATCH_RADIUS = 32.0;
+    private static final double WATCH_RADIUS = 12.0;
 
     private static final Map<UUID, Integer> PENDING = new HashMap<>();
+    /** Гравці, яких дикун убиває просто зараз. Лише їхня смерть робить спостерігачем. */
+    private static final java.util.Set<UUID> KILLING = new java.util.HashSet<>();
 
     private static CampData data(ServerPlayer player) {
         return player.server.overworld().getDataStorage().computeIfAbsent(CampData::load, CampData::new, "dyvo_camp");
@@ -83,18 +89,21 @@ public class CampEvents {
         if (player.isCreative() || player.isSpectator() || !player.isAlive()) return null;
         for (SavageEntity s : player.level().getEntitiesOfClass(SavageEntity.class,
                 player.getBoundingBox().inflate(WATCH_RADIUS))) {
-            if (s.rulesActive()) return s;
+            if (s.rulesActive() && s.hasLineOfSight(player)) return s; // крізь стіни не бачить
         }
         return null;
     }
 
-    private static void condemn(ServerPlayer player, SavageEntity savage, String text) {
+    static void condemn(ServerPlayer player, SavageEntity savage, String text) {
         if (PENDING.containsKey(player.getUUID())) return;
         savage.shout(text);
-        CampData data = data(player);
-        data.condemned.add(player.getUUID());
-        data.setDirty();
         PENDING.put(player.getUUID(), 20); // секунда, щоб гравець устиг прочитати
+    }
+
+    static void markCondemned(net.minecraft.server.MinecraftServer server, UUID id) {
+        CampData data = server.overworld().getDataStorage().computeIfAbsent(CampData::load, CampData::new, "dyvo_camp");
+        data.condemned.add(id);
+        data.setDirty();
     }
 
     @SubscribeEvent
@@ -132,8 +141,42 @@ public class CampEvents {
             }
             it.remove();
             ServerPlayer p = event.getServer().getPlayerList().getPlayer(e.getKey());
-            if (p != null && p.isAlive()) p.kill();
+            if (p != null && p.isAlive()) {
+                KILLING.add(p.getUUID());
+                try {
+                    p.kill();
+                } finally {
+                    KILLING.remove(p.getUUID());
+                }
+            }
         }
+    }
+
+    @SubscribeEvent
+    public static void onDeath(LivingDeathEvent event) {
+        if (!(event.getEntity() instanceof ServerPlayer player) || !KILLING.contains(player.getUUID())) return;
+        CampData data = data(player);
+        data.condemned.add(player.getUUID());
+        data.setDirty();
+    }
+
+    /** /dyvo pardon <гравець> — зняти «вирок» і повернути режим виживання (для оператора). */
+    @SubscribeEvent
+    public static void onCommands(RegisterCommandsEvent event) {
+        event.getDispatcher().register(Commands.literal("dyvo")
+                .requires(src -> src.hasPermission(2))
+                .then(Commands.literal("pardon")
+                        .then(Commands.argument("target", EntityArgument.player())
+                                .executes(ctx -> {
+                                    ServerPlayer p = EntityArgument.getPlayer(ctx, "target");
+                                    CampData d = data(p);
+                                    d.condemned.remove(p.getUUID());
+                                    d.setDirty();
+                                    p.setGameMode(GameType.SURVIVAL);
+                                    ctx.getSource().sendSuccess(
+                                            () -> Component.literal("Вирок знято з " + p.getName().getString()), true);
+                                    return 1;
+                                }))));
     }
 
     /** Той, кого вбив дикун, навіть після відродження лишається спостерігачем — як у хардкорі. */
