@@ -20,7 +20,7 @@ public class DyvoMod {
 
     public static final RegistryObject<EntityType<SavageEntity>> SAVAGE = ENTITIES.register("savage",
             () -> EntityType.Builder.<SavageEntity>of(SavageEntity::new, MobCategory.MISC)
-                    .sized(1.2F, 2.1F).fireImmune().build("savage"));
+                    .sized(0.7F, 2.0F).fireImmune().build("savage"));
 
     public DyvoMod() {
         IEventBus bus = FMLJavaModLoadingContext.get().getModEventBus();
