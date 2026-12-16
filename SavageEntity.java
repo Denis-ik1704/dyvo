@@ -13,6 +13,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.NbtUtils;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
@@ -77,7 +78,8 @@ public class SavageEntity extends PathfinderMob {
     private static final int WAIT_HOUSE = 15;  // чекає на дім для богів
     private static final int BUILD_B = 16;     // дах і двері храму
     private static final int FINAL_CALL = 17;  // кличе гравця до готового храму
-    private static final int FINISHED = 18;
+    private static final int PORTRAIT = 18;    // малює гравця
+    private static final int RULES = 19;       // правила богів у дії
 
     // швидкості (базове значення атрибута). SNEAK ≈ 1.7 блока/с (0.04). Хочете швидше чи повільніше — міняйте це число.
     private static final double SPEED_SNEAK = 0.04;
@@ -102,6 +104,7 @@ public class SavageEntity extends PathfinderMob {
     private final List<ItemStack> gifts = new ArrayList<>();
     private ArrayDeque<BlockPos> chopQueue;
     private final Map<Item, Integer> chopped = new LinkedHashMap<>();
+    private UUID portraitId;
     private boolean decorated = false;
     private int buildIdx = 0;
     private boolean cleared = false;
@@ -186,7 +189,8 @@ public class SavageEntity extends PathfinderMob {
             case NEED_WOOD -> takeWood(player, held);
             case WAIT_HOUSE -> say(HOUSE_RULES);
             case BUILD_A, BUILD_B -> say("Я будую наш храм, о боже. Займайся своїми божими справами!");
-            case FINISHED -> say("Храм твій, о великий боже!");
+            case PORTRAIT -> say("Не ворушись, о боже, я ще малюю!");
+            case RULES -> say("Пам'ятай правила, о боже: боги не їдять, не мають крові й не сплять.");
             default -> say("Зачекай, мій боже, я працюю для тебе...");
         }
         return InteractionResult.CONSUME;
@@ -260,6 +264,7 @@ public class SavageEntity extends PathfinderMob {
             }
             case BUILD_B -> tickBuild(true);
             case FINAL_CALL -> tickFinalCall();
+            case PORTRAIT -> tickPortrait();
             default -> { }
         }
         if (!decorated && cleared && site != null && stage >= CALL_SHEEP && timer % 20 == 5) {
@@ -795,9 +800,55 @@ public class SavageEntity extends PathfinderMob {
     private void tickFinalCall() {
         if (timer % 400 == 1) sayAll("О великий боже! Храм готовий! Прийди до мене!");
         if (level().getNearestPlayer(this, 10.0) != null) {
-            say("Ось наш храм, о боже! Тут тебе вічно шануватимуть.");
-            setStage(FINISHED);
+            Player p = level().getNearestPlayer(this, 10.0);
+            portraitId = p.getUUID();
+            say("Стій на місці, о боже! Я хочу тебе намалювати.");
+            setStage(PORTRAIT);
         }
+    }
+
+    public boolean rulesActive() {
+        return stage == RULES;
+    }
+
+    public void shout(String text) {
+        say(text);
+    }
+
+    /** Малює гравця: невидима рамка з його головою над свічкою вівтаря, потім правила богів. */
+    private void tickPortrait() {
+        if (timer == 80) putPortrait();
+        if (timer == 130) say("Готово! Тепер храм точно готовий!");
+        if (timer == 190) say("На стіні зображені правила, які мені розповіли дуже давно.");
+        if (timer == 250) say("Перше: боги не їдять.");
+        if (timer == 300) say("Друге: боги не мають крові.");
+        if (timer == 350) say("Третє: боги не сплять.");
+        if (timer == 420) {
+            say("Відтепер, о боже: якщо при мені ти поспиш, поїси або отримаєш шкоду, я тебе вб'ю.");
+            say("І смерть від моєї руки остаточна, як у хардкорі.");
+            setStage(RULES);
+        }
+    }
+
+    private void putPortrait() {
+        if (site == null || !(level() instanceof ServerLevel sl)) return;
+        ItemStack head = new ItemStack(Items.PLAYER_HEAD);
+        Player p = portraitId != null ? sl.getPlayerByUUID(portraitId) : null;
+        if (p != null) {
+            head.getOrCreateTag().put("SkullOwner", NbtUtils.writeGameProfile(new CompoundTag(), p.getGameProfile()));
+        }
+        BlockPos pos = new BlockPos(site.getX(), site.getY() + 2, site.getZ() - 3);
+        // у північній стіні тут вікно; забиваємо клітинку цеглою, щоб рамка трималась
+        BlockPos wall = pos.north();
+        if (sl.getBlockState(wall).is(Blocks.GLASS_PANE)) {
+            sl.setBlock(wall, Blocks.STONE_BRICKS.defaultBlockState(), 3);
+        }
+        if (!sl.getEntitiesOfClass(ItemFrame.class, new AABB(pos)).isEmpty()) return;
+        ItemFrame f = new ItemFrame(sl, pos, Direction.SOUTH);
+        f.setItem(head);
+        f.setInvisible(true);
+        f.setInvulnerable(true);
+        if (f.survives()) sl.addFreshEntity(f);
     }
 
     // --------------------------------------------------- дім для богів
@@ -1056,6 +1107,7 @@ public class SavageEntity extends PathfinderMob {
         tag.put("DyvoGifts", list);
         tag.putInt("DyvoBuildIdx", buildIdx);
         tag.putBoolean("DyvoDecorated", decorated);
+        if (portraitId != null) tag.putUUID("DyvoPortrait", portraitId);
         tag.putBoolean("DyvoCleared", cleared);
         tag.putInt("DyvoWood", woodPoints);
         if (sheepId != null) tag.putUUID("DyvoSheep", sheepId);
@@ -1074,6 +1126,7 @@ public class SavageEntity extends PathfinderMob {
         for (int i = 0; i < list.size(); i++) gifts.add(ItemStack.of(list.getCompound(i)));
         buildIdx = tag.getInt("DyvoBuildIdx");
         decorated = tag.getBoolean("DyvoDecorated");
+        if (tag.hasUUID("DyvoPortrait")) portraitId = tag.getUUID("DyvoPortrait");
         cleared = tag.getBoolean("DyvoCleared");
         woodPoints = tag.getInt("DyvoWood");
         if (tag.hasUUID("DyvoSheep")) sheepId = tag.getUUID("DyvoSheep");
