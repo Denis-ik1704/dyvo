@@ -1,7 +1,10 @@
 package ua.dyvo;
 
 import java.util.ArrayDeque;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
+import java.util.PriorityQueue;
 import java.util.UUID;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -125,6 +128,11 @@ public class SavageEntity extends PathfinderMob {
     private Sheep sheep;
     private List<Plan> plan;
     private int side = 1;
+    private List<BlockPos> path;
+    private int pathIdx;
+    private BlockPos pathGoal;
+    private int pathTick = -1000;
+    private int lastSearch = -1000;
     private int stuck = 0;
     private int lastBreak = -100;
     private double lastX, lastZ;
@@ -416,12 +424,12 @@ public class SavageEntity extends PathfinderMob {
     private static final int BLOCKED = 2;
 
     /** Власний рух: точна швидкість, стрибки, обхід ям, ламання листя й льоду. */
+    /** Іде до цілі: шукає шлях по блоках (A*), обходить стіни, стрибає, ламає листя й лід. */
     private void stepToward(BlockPos target, double bps) {
         double dx = target.getX() + 0.5 - getX();
         double dz = target.getZ() + 0.5 - getZ();
         double dist = Math.sqrt(dx * dx + dz * dz);
         if (dist < 0.3) return;
-        double base = Math.atan2(dz, dx);
 
         // чи рухаємось взагалі
         if (tickCount % 20 == 0) {
@@ -432,9 +440,162 @@ public class SavageEntity extends PathfinderMob {
             if (stuck > 0 && stuck % 40 == 0) side = -side;
             if (stuck >= 400) {
                 unstuck(dx / dist, dz / dist);
+                path = null;
                 return;
             }
         }
+
+        if (dist < 2.0 && Math.abs(target.getY() - getY()) < 2.5) {
+            steerToward(target, bps);
+            return;
+        }
+        boolean stale = path == null || !target.equals(pathGoal) || pathIdx >= path.size()
+                || tickCount - pathTick > 120 || stuck >= 40;
+        if (stale && tickCount - lastSearch >= 20) {
+            path = findPath(target);
+            pathGoal = target;
+            pathIdx = 0;
+            pathTick = tickCount;
+            lastSearch = tickCount;
+        }
+        if (path == null || path.isEmpty()) {
+            steerToward(target, bps);
+            return;
+        }
+        while (pathIdx < path.size()) {
+            BlockPos n = path.get(pathIdx);
+            double nx = n.getX() + 0.5 - getX();
+            double nz = n.getZ() + 0.5 - getZ();
+            if (nx * nx + nz * nz < 0.36 && Math.abs(n.getY() - getY()) < 1.6) pathIdx++;
+            else break;
+        }
+        if (pathIdx >= path.size()) {
+            steerToward(target, bps);
+            return;
+        }
+        BlockPos n = path.get(pathIdx);
+        double ang = Math.atan2(n.getZ() + 0.5 - getZ(), n.getX() + 0.5 - getX());
+        if (horizontalCollision && (breakAhead(ang) || openDoorAhead(ang))) return;
+        drive(ang, bps, n.getY() > getBlockY());
+    }
+
+    // ------------------------------------------------------------- пошук шляху (A*)
+
+    private static final class PNode {
+        final BlockPos pos;
+        final PNode parent;
+        final double g;
+        final double f;
+
+        PNode(BlockPos pos, PNode parent, double g, double f) {
+            this.pos = pos;
+            this.parent = parent;
+            this.g = g;
+            this.f = f;
+        }
+    }
+
+    private static double heur(BlockPos a, BlockPos b) {
+        return Math.abs(a.getX() - b.getX()) + Math.abs(a.getZ() - b.getZ()) + 0.5 * Math.abs(a.getY() - b.getY());
+    }
+
+    private boolean clearCell(BlockPos p) {
+        BlockState st = level().getBlockState(p);
+        return st.getCollisionShape(level(), p).isEmpty() || breakable(st);
+    }
+
+    /** Клітинка, де можна стояти: два блоки вільного місця, твердий ґрунт, без води й вогню. */
+    private boolean walkable(BlockPos p) {
+        if (!level().hasChunkAt(p)) return false;
+        if (!clearCell(p) || !clearCell(p.above())) return false;
+        BlockState feet = level().getBlockState(p);
+        if (!feet.getFluidState().isEmpty() || feet.is(BlockTags.FIRE)) return false;
+        if (!level().getBlockState(p.above()).getFluidState().isEmpty()) return false;
+        BlockPos below = p.below();
+        BlockState b = level().getBlockState(below);
+        if (!b.isFaceSturdy(level(), below, Direction.UP) || !b.getFluidState().isEmpty()) return false;
+        return !b.is(Blocks.MAGMA_BLOCK) && !b.is(Blocks.CACTUS);
+    }
+
+    private boolean canStep(BlockPos from, Direction d, int dy) {
+        BlockPos side = from.relative(d);
+        BlockPos n = side.above(dy);
+        if (!walkable(n)) return false;
+        if (dy > 0) return clearCell(from.above(2));
+        for (int k = dy + 1; k <= 0; k++) {
+            if (!clearCell(side.above(k)) || !clearCell(side.above(k + 1))) return false;
+        }
+        return true;
+    }
+
+    private double stepCost(BlockPos n, int dy) {
+        double c = 1.0 + (dy != 0 ? 1.0 : 0.0);
+        if (breakable(level().getBlockState(n)) || breakable(level().getBlockState(n.above()))) c += 3.0;
+        for (Direction d : Direction.Plane.HORIZONTAL) {
+            if (!clearCell(n.relative(d))) c += 0.6; // тримається подалі від стін
+        }
+        return c;
+    }
+
+    private BlockPos standCell(BlockPos pos) {
+        if (walkable(pos)) return pos;
+        for (int dy = 1; dy <= 3; dy++) {
+            if (walkable(pos.below(dy))) return pos.below(dy);
+        }
+        if (walkable(pos.above())) return pos.above();
+        return pos;
+    }
+
+    private List<BlockPos> findPath(BlockPos target) {
+        BlockPos start = standCell(blockPosition());
+        PriorityQueue<PNode> open = new PriorityQueue<>((a, b) -> Double.compare(a.f, b.f));
+        HashMap<Long, Double> best = new HashMap<>();
+        PNode first = new PNode(start, null, 0.0, heur(start, target));
+        open.add(first);
+        best.put(start.asLong(), 0.0);
+        PNode bestNode = first;
+        double bestH = heur(start, target);
+        int expanded = 0;
+        int[] dys = {0, 1, -1, -2};
+        while (!open.isEmpty() && expanded < 6000) {
+            PNode cur = open.poll();
+            if (best.getOrDefault(cur.pos.asLong(), 1e18) < cur.g - 1e-9) continue;
+            expanded++;
+            double h = heur(cur.pos, target);
+            if (h < bestH) {
+                bestH = h;
+                bestNode = cur;
+            }
+            if (Math.abs(cur.pos.getX() - target.getX()) + Math.abs(cur.pos.getZ() - target.getZ()) <= 1
+                    && Math.abs(cur.pos.getY() - target.getY()) <= 2) {
+                bestNode = cur;
+                break;
+            }
+            for (Direction d : Direction.Plane.HORIZONTAL) {
+                for (int dy : dys) {
+                    BlockPos n = cur.pos.relative(d).above(dy);
+                    if (Math.abs(n.getX() - start.getX()) > 90 || Math.abs(n.getZ() - start.getZ()) > 90) continue;
+                    if (!canStep(cur.pos, d, dy)) continue;
+                    double ng = cur.g + stepCost(n, dy);
+                    long key = n.asLong();
+                    if (ng >= best.getOrDefault(key, 1e18)) continue;
+                    best.put(key, ng);
+                    open.add(new PNode(n.immutable(), cur, ng, ng + heur(n, target)));
+                }
+            }
+        }
+        List<BlockPos> out = new ArrayList<>();
+        for (PNode p = bestNode; p != null; p = p.parent) out.add(p.pos);
+        Collections.reverse(out);
+        if (!out.isEmpty()) out.remove(0);
+        return out;
+    }
+
+    /** Запасний простий рух (коли шлях не знайдено або ціль зовсім поруч). */
+    private void steerToward(BlockPos target, double bps) {
+        double dx = target.getX() + 0.5 - getX();
+        double dz = target.getZ() + 0.5 - getZ();
+        double base = Math.atan2(dz, dx);
 
         int direct = probe(base);
         if (direct == FREE) {
@@ -1015,7 +1176,7 @@ public class SavageEntity extends PathfinderMob {
 
     private void tickLeadTemple() {
         if (site == null) return;
-        BlockPos front = new BlockPos(site.getX(), site.getY(), site.getZ() + 7);
+        BlockPos front = new BlockPos(site.getX(), site.getY(), site.getZ() + 1); // всередині храму
         if (leadTo(front)) {
             say("Зачекай тут, о боже. Я скоро повернуся.");
             setRoute(site.getX() + 7, site.getZ() + 6, site.getX() + 7, site.getZ() - 8, site.getX(), site.getZ() - 11);
