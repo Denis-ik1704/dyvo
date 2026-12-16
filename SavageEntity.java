@@ -79,7 +79,13 @@ public class SavageEntity extends PathfinderMob {
     private static final int BUILD_B = 16;     // дах і двері храму
     private static final int FINAL_CALL = 17;  // кличе гравця до готового храму
     private static final int PORTRAIT = 18;    // малює гравця
-    private static final int RULES = 19;       // правила богів у дії
+    private static final int RULES = 19;       // правила діють, іде до оселі гравця
+    private static final int INSPECT = 20;     // оглядає оселю
+    private static final int LEAD_TEMPLE = 21; // веде гравця до храму
+    private static final int GO_BEHIND = 22;   // іде за храм
+    private static final int SLAUGHTER = 23;   // хвилина за храмом
+    private static final int BACK_TEMPLE = 24; // повертається
+    private static final int END = 25;
 
     // швидкості (базове значення атрибута). SNEAK ≈ 1.7 блока/с (0.04). Хочете швидше чи повільніше — міняйте це число.
     private static final double SPEED_SNEAK = 0.04;
@@ -105,6 +111,12 @@ public class SavageEntity extends PathfinderMob {
     private ArrayDeque<BlockPos> chopQueue;
     private final Map<Item, Integer> chopped = new LinkedHashMap<>();
     private UUID portraitId;
+    private BlockPos houseCell;
+    private BlockPos houseDoor;
+    private BlockPos houseOutside;
+    private boolean bloodSaid = false;
+    private List<BlockPos> route;
+    private int routeIdx;
     private boolean decorated = false;
     private int buildIdx = 0;
     private boolean cleared = false;
@@ -265,6 +277,12 @@ public class SavageEntity extends PathfinderMob {
             case BUILD_B -> tickBuild(true);
             case FINAL_CALL -> tickFinalCall();
             case PORTRAIT -> tickPortrait();
+            case RULES -> tickGoHouse();
+            case INSPECT -> tickInspect();
+            case LEAD_TEMPLE -> tickLeadTemple();
+            case GO_BEHIND -> tickGoBehind();
+            case SLAUGHTER -> tickSlaughter();
+            case BACK_TEMPLE -> tickBackTemple();
             default -> { }
         }
         if (!decorated && cleared && site != null && stage >= CALL_SHEEP && timer % 20 == 5) {
@@ -428,6 +446,7 @@ public class SavageEntity extends PathfinderMob {
             return;
         }
         if (breakAhead(base)) return;
+        if (openDoorAhead(base)) return;
 
         // обхід: пробуємо кути, спершу в бік, яким уже обходили
         int[] offs = {25, 50, 80, 110, 140, 170};
@@ -507,6 +526,19 @@ public class SavageEntity extends PathfinderMob {
         return true;
     }
 
+    /** Відчиняє дерев'яні двері на шляху. */
+    private boolean openDoorAhead(double ang) {
+        for (int h = 0; h < 2; h++) {
+            BlockPos p = BlockPos.containing(getX() + Math.cos(ang) * 0.9, getY() + 0.1 + h, getZ() + Math.sin(ang) * 0.9);
+            BlockState st = level().getBlockState(p);
+            if (st.is(BlockTags.WOODEN_DOORS) && st.getBlock() instanceof DoorBlock door && !st.getValue(DoorBlock.OPEN)) {
+                door.setOpen(this, level(), st, p, true);
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Крайній випадок: довго стоїть на місці — переходить на кілька блоків уперед. */
     private void unstuck(double ux, double uz) {
         int x = (int) Math.floor(getX() + ux * 8.0);
@@ -555,7 +587,7 @@ public class SavageEntity extends PathfinderMob {
         int cz = site.getZ();
         int y0 = site.getY();
         for (int dx = -4; dx <= 4; dx++) {
-            for (int dz = -4; dz <= 4; dz++) {
+            for (int dz = -4; dz <= 6; dz++) {
                 for (int y = y0; y <= y0 + 8; y++) {
                     BlockPos p = new BlockPos(cx + dx, y, cz + dz);
                     if (!level().getBlockState(p).isAir()) level().setBlock(p, Blocks.AIR.defaultBlockState(), 3);
@@ -603,13 +635,23 @@ public class SavageEntity extends PathfinderMob {
                     if (Math.abs(dx) != 4 && Math.abs(dz) != 4) continue;
                     boolean corner = Math.abs(dx) == 4 && Math.abs(dz) == 4;
                     if (!corner && layer > 5) continue;
-                    if (dx == 0 && dz == 4 && layer <= 1) continue; // дверний проріз
+                    if (dz == 4 && Math.abs(dx) <= 1 && layer <= 2) continue; // вхід 3×3
                     BlockState st = corner ? pillar : wallBlock(cx + dx, y0 + layer, cz + dz);
                     if (dx == 0 && dz == -4 && (layer == 2 || layer == 3)) st = Blocks.GLASS_PANE.defaultBlockState();
                     l.add(new Plan(new BlockPos(cx + dx, y0 + layer, cz + dz), st));
                 }
             }
         }
+        // вхідна рама: другий шар муру перед входом, проріз 3×3, факел над перемичкою
+        for (int dx = -2; dx <= 2; dx++) {
+            l.add(new Plan(new BlockPos(cx + dx, y0 - 1, cz + 5), floorBlock(cx + dx, cz + 5)));
+            for (int layer = 0; layer <= 4; layer++) {
+                if (Math.abs(dx) <= 1 && layer <= 2) continue;
+                l.add(new Plan(new BlockPos(cx + dx, y0 + layer, cz + 5), wallBlock(cx + dx, y0 + layer, cz + 5)));
+            }
+        }
+        l.add(new Plan(new BlockPos(cx, y0 + 4, cz + 6),
+                Blocks.WALL_TORCH.defaultBlockState().setValue(WallTorchBlock.FACING, Direction.SOUTH)));
         // вівтар із різьбленого каменю під вікном і свічка на ньому
         l.add(new Plan(new BlockPos(cx, y0, cz - 3), Blocks.CHISELED_STONE_BRICKS.defaultBlockState()));
         l.add(new Plan(new BlockPos(cx, y0 + 1, cz - 3),
@@ -629,9 +671,6 @@ public class SavageEntity extends PathfinderMob {
         int cz = site.getZ();
         int y0 = site.getY();
         BlockState planks = Blocks.SPRUCE_PLANKS.defaultBlockState();
-        BlockState door = Blocks.SPRUCE_DOOR.defaultBlockState().setValue(DoorBlock.FACING, Direction.SOUTH);
-        l.add(new Plan(new BlockPos(cx, y0, cz + 4), door.setValue(DoorBlock.HALF, DoubleBlockHalf.LOWER)));
-        l.add(new Plan(new BlockPos(cx, y0 + 1, cz + 4), door.setValue(DoorBlock.HALF, DoubleBlockHalf.UPPER)));
         // драбина вздовж південної стіни веде на балкон
         for (int y = 0; y <= 4; y++) {
             l.add(new Plan(new BlockPos(cx + 3, y0 + y, cz + 3),
@@ -808,7 +847,7 @@ public class SavageEntity extends PathfinderMob {
     }
 
     public boolean rulesActive() {
-        return stage == RULES;
+        return stage >= RULES;
     }
 
     public void shout(String text) {
@@ -823,11 +862,7 @@ public class SavageEntity extends PathfinderMob {
         if (timer == 250) say("Перше: боги не їдять.");
         if (timer == 300) say("Друге: боги не мають крові.");
         if (timer == 350) say("Третє: боги не сплять.");
-        if (timer == 420) {
-            say("Відтепер, о боже: якщо при мені ти поспиш, поїси або отримаєш шкоду, я тебе вб'ю.");
-            say("І смерть від моєї руки остаточна, як у хардкорі.");
-            setStage(RULES);
-        }
+        if (timer == 420) setStage(RULES);
     }
 
     private void putPortrait() {
@@ -849,6 +884,209 @@ public class SavageEntity extends PathfinderMob {
         f.setInvisible(true);
         f.setInvulnerable(true);
         if (f.survives()) sl.addFreshEntity(f);
+    }
+
+    // ============================================== оселя, храм, вівці
+
+    private boolean walkRoute(double bps) {
+        if (route == null || routeIdx >= route.size()) return true;
+        BlockPos t = route.get(routeIdx);
+        double dx = t.getX() + 0.5 - getX();
+        double dz = t.getZ() + 0.5 - getZ();
+        if (dx * dx + dz * dz < 2.25) {
+            routeIdx++;
+            return routeIdx >= route.size();
+        }
+        stepToward(t, bps);
+        return false;
+    }
+
+    private void setRoute(int... xz) {
+        route = new ArrayList<>();
+        for (int i = 0; i < xz.length; i += 2) route.add(new BlockPos(xz[i], site.getY(), xz[i + 1]));
+        routeIdx = 0;
+    }
+
+    private boolean leadTo(BlockPos target) {
+        Player player = level().getNearestPlayer(this, 200.0);
+        if (player != null && distanceToSqr(player) > 12.0 * 12.0) {
+            if (timer % 200 == 0) say("Ходи за мною, о боже, я зачекаю.");
+            return false;
+        }
+        stepToward(target, SPEED_LEAD_BPS);
+        double dx = target.getX() + 0.5 - getX();
+        double dz = target.getZ() + 0.5 - getZ();
+        return dx * dx + dz * dz < 4.0;
+    }
+
+    /** Іде до оселі гравця повільно: за цей час ліжко встигають прибрати. Про це він не каже. */
+    private void tickGoHouse() {
+        if (timer == 40) say("Тепер я піду до вашої оселі й перевірю, чи є в ній ліжко.");
+        if (timer < 80) return;
+        if (houseCell == null) {
+            houseBuilt();
+            if (houseCell == null) {
+                Player p = level().getNearestPlayer(this, 200.0);
+                if (p == null) return;
+                houseCell = p.blockPosition();
+            }
+        }
+        BlockPos goal = houseOutside != null ? houseOutside : houseCell;
+        stepToward(goal, SPEED_LEAD_BPS);
+        double dx = goal.getX() + 0.5 - getX();
+        double dz = goal.getZ() + 0.5 - getZ();
+        double reach = houseOutside != null ? 2.25 : 9.0;
+        if ((dx * dx + dz * dz < reach && Math.abs(goal.getY() - getY()) < 3.0) || timer > 4800) {
+            setStage(INSPECT);
+        }
+    }
+
+    /** Усі клітинки кімнати оселі (або null, якщо вона відкрита назовні). */
+    private Set<BlockPos> houseRoom() {
+        if (houseCell == null) return null;
+        Set<BlockPos> room = new HashSet<>();
+        Deque<BlockPos> open = new ArrayDeque<>();
+        room.add(houseCell);
+        open.add(houseCell);
+        while (!open.isEmpty()) {
+            BlockPos p = open.poll();
+            if (room.size() > 1500) return null;
+            for (Direction dir : Direction.values()) {
+                BlockPos n = p.relative(dir);
+                if (room.contains(n) || !passable(n)) continue;
+                room.add(n);
+                open.add(n);
+            }
+        }
+        return room;
+    }
+
+    private boolean bedNearHouse() {
+        Set<BlockPos> room = houseRoom();
+        if (room != null) {
+            for (BlockPos p : room) {
+                for (Direction dir : Direction.values()) {
+                    if (level().getBlockState(p.relative(dir)).is(BlockTags.BEDS)) return true;
+                }
+            }
+            return false;
+        }
+        BlockPos c = houseCell != null ? houseCell : blockPosition();
+        for (BlockPos p : BlockPos.betweenClosed(c.offset(-8, -3, -8), c.offset(8, 4, 8))) {
+            if (level().getBlockState(p).is(BlockTags.BEDS)) return true;
+        }
+        return false;
+    }
+
+    private void setHouseDoor(boolean open) {
+        if (houseDoor == null) return;
+        BlockState st = level().getBlockState(houseDoor);
+        if (st.getBlock() instanceof DoorBlock door) door.setOpen(this, level(), st, houseDoor, open);
+    }
+
+    /** Відкриває двері, зазирає всередину (не заходить) і дивиться, чи є ліжко. */
+    private void tickInspect() {
+        if (timer == 1) setHouseDoor(true);
+        if (houseCell != null && timer < 70) {
+            getLookControl().setLookAt(houseCell.getX() + 0.5, houseCell.getY() + 1.0, houseCell.getZ() + 0.5);
+            double yaw = Math.toDegrees(Math.atan2(houseCell.getZ() + 0.5 - getZ(), houseCell.getX() + 0.5 - getX())) - 90.0;
+            setYRot((float) yaw);
+            yBodyRot = (float) yaw;
+        }
+        if (timer != 70) return;
+        ServerLevel sl = (ServerLevel) level();
+        Player target = portraitId != null ? sl.getPlayerByUUID(portraitId) : null;
+        if (target == null) target = level().getNearestPlayer(this, 200.0);
+        if (bedNearHouse()) {
+            String text = "ЛІЖКО! Боги не сплять! Ти не бог!";
+            if (target instanceof ServerPlayer sp && !sp.isCreative() && !sp.isSpectator()) {
+                CampEvents.condemn(sp, this, text);
+            } else {
+                say(text); // у творчому режимі чи без гравця — лише слова, без вироку
+            }
+            setStage(END);
+        } else {
+            setHouseDoor(false);
+            say("Ліжка немає... Ти точно бог!");
+            say("Прослідуй за мною до храму, о боже.");
+            setStage(LEAD_TEMPLE);
+        }
+    }
+
+    private void tickLeadTemple() {
+        if (site == null) return;
+        BlockPos front = new BlockPos(site.getX(), site.getY(), site.getZ() + 7);
+        if (leadTo(front)) {
+            say("Зачекай тут, о боже. Я скоро повернуся.");
+            setRoute(site.getX() + 7, site.getZ() + 6, site.getX() + 7, site.getZ() - 8, site.getX(), site.getZ() - 11);
+            setStage(GO_BEHIND);
+        }
+    }
+
+    private void tickGoBehind() {
+        if (route == null) setRoute(site.getX() + 7, site.getZ() + 6, site.getX() + 7, site.getZ() - 8, site.getX(), site.getZ() - 11);
+        if (walkRoute(SPEED_WALK_BPS)) setStage(SLAUGHTER);
+    }
+
+    private void tickSlaughter() {
+        if (timer == 1) spawnPen();
+        // якщо хтось підглядає, він це помічає
+        if (!bloodSaid && timer % 10 == 0 && level() instanceof ServerLevel sl) {
+            for (ServerPlayer p : sl.players()) {
+                if (p.isSpectator() || p.distanceToSqr(this) > 20.0 * 20.0 || !hasLineOfSight(p)) continue;
+                say("Я беру кров для портретів, о боже!");
+                bloodSaid = true;
+                break;
+            }
+        }
+        if (timer % 240 == 100 && timer < 1200) killOneSheep();
+        if (timer >= 1200) {
+            setRoute(site.getX() + 7, site.getZ() - 8, site.getX() + 7, site.getZ() + 6, site.getX(), site.getZ() + 7);
+            setStage(BACK_TEMPLE);
+        }
+    }
+
+    private void tickBackTemple() {
+        if (route == null) setRoute(site.getX() + 7, site.getZ() - 8, site.getX() + 7, site.getZ() + 6, site.getX(), site.getZ() + 7);
+        if (walkRoute(SPEED_WALK_BPS)) setStage(END);
+    }
+
+    private void spawnPen() {
+        if (!(level() instanceof ServerLevel sl)) return;
+        for (int i = 0; i < 5; i++) {
+            int x = site.getX() - 4 + i * 2;
+            int z = site.getZ() - 14;
+            int y = sl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z);
+            Sheep s = EntityType.SHEEP.create(sl);
+            if (s == null) continue;
+            s.moveTo(x + 0.5, y, z + 0.5, 0.0F, 0.0F);
+            s.setNoAi(true);
+            s.setPersistenceRequired();
+            sl.addFreshEntity(s);
+        }
+    }
+
+    private void killOneSheep() {
+        Sheep best = null;
+        double bd = Double.MAX_VALUE;
+        for (Sheep s : level().getEntitiesOfClass(Sheep.class, getBoundingBox().inflate(14.0))) {
+            if (!s.isNoAi() || !s.isAlive()) continue;
+            double d = s.distanceToSqr(this);
+            if (d < bd) {
+                bd = d;
+                best = s;
+            }
+        }
+        if (best == null) return;
+        double yaw = Math.toDegrees(Math.atan2(best.getZ() - getZ(), best.getX() - getX())) - 90.0;
+        setYRot((float) yaw);
+        yBodyRot = (float) yaw;
+        swing(InteractionHand.MAIN_HAND);
+        BlockPos under = best.blockPosition().below();
+        if (level().getBlockState(under).isFaceSturdy(level(), under, Direction.UP)) {
+            level().setBlock(under, Blocks.RED_WOOL.defaultBlockState(), 3);
+        }
+        best.kill();
     }
 
     // --------------------------------------------------- дім для богів
@@ -897,17 +1135,38 @@ public class SavageEntity extends PathfinderMob {
             }
             if (leaked || !has6x6(room)) continue;
             boolean furnace = false;
-            boolean door = false;
+            BlockPos doorPos = null;
             for (BlockPos p : room) {
                 for (Direction dir : Direction.values()) {
                     BlockState st = level().getBlockState(p.relative(dir));
                     if (st.is(Blocks.FURNACE) || st.is(Blocks.BLAST_FURNACE) || st.is(Blocks.SMOKER)) furnace = true;
-                    if (st.is(BlockTags.DOORS)) door = true;
+                    if (doorPos == null && st.is(BlockTags.DOORS)) doorPos = p.relative(dir).immutable();
                 }
-                if (furnace && door) return true;
+                if (furnace && doorPos != null) {
+                    houseCell = start.immutable();
+                    rememberDoor(doorPos, room);
+                    return true;
+                }
             }
         }
         return false;
+    }
+
+    /** Запам'ятовує двері оселі та клітинку просто перед ними зовні. */
+    private void rememberDoor(BlockPos doorPos, Set<BlockPos> room) {
+        BlockState st = level().getBlockState(doorPos);
+        if (st.hasProperty(DoorBlock.HALF) && st.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER) {
+            doorPos = doorPos.below();
+        }
+        houseDoor = doorPos;
+        houseOutside = null;
+        for (Direction d : Direction.Plane.HORIZONTAL) {
+            BlockPos in = doorPos.relative(d);
+            if (room.contains(in) || room.contains(in.above())) {
+                houseOutside = doorPos.relative(d.getOpposite());
+                break;
+            }
+        }
     }
 
     /** Чи є всередині кімнати площа 6×6 з висотою 2 блоки. */
@@ -1108,6 +1367,9 @@ public class SavageEntity extends PathfinderMob {
         tag.putInt("DyvoBuildIdx", buildIdx);
         tag.putBoolean("DyvoDecorated", decorated);
         if (portraitId != null) tag.putUUID("DyvoPortrait", portraitId);
+        if (houseCell != null) tag.putLong("DyvoHouse", houseCell.asLong());
+        if (houseDoor != null) tag.putLong("DyvoHouseDoor", houseDoor.asLong());
+        if (houseOutside != null) tag.putLong("DyvoHouseOut", houseOutside.asLong());
         tag.putBoolean("DyvoCleared", cleared);
         tag.putInt("DyvoWood", woodPoints);
         if (sheepId != null) tag.putUUID("DyvoSheep", sheepId);
@@ -1127,6 +1389,9 @@ public class SavageEntity extends PathfinderMob {
         buildIdx = tag.getInt("DyvoBuildIdx");
         decorated = tag.getBoolean("DyvoDecorated");
         if (tag.hasUUID("DyvoPortrait")) portraitId = tag.getUUID("DyvoPortrait");
+        if (tag.contains("DyvoHouse")) houseCell = BlockPos.of(tag.getLong("DyvoHouse"));
+        if (tag.contains("DyvoHouseDoor")) houseDoor = BlockPos.of(tag.getLong("DyvoHouseDoor"));
+        if (tag.contains("DyvoHouseOut")) houseOutside = BlockPos.of(tag.getLong("DyvoHouseOut"));
         cleared = tag.getBoolean("DyvoCleared");
         woodPoints = tag.getInt("DyvoWood");
         if (tag.hasUUID("DyvoSheep")) sheepId = tag.getUUID("DyvoSheep");
