@@ -20,6 +20,15 @@ import net.minecraftforge.event.entity.living.LivingDeathEvent;
 import net.minecraftforge.event.entity.living.LivingDamageEvent;
 import net.minecraftforge.event.entity.living.LivingEntityUseItemEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.level.block.AbstractCandleBlock;
+import net.minecraft.world.level.block.CandleBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraftforge.event.entity.player.PlayerSleepInBedEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 
@@ -31,6 +40,7 @@ public class CampEvents {
         ServerLevel level = player.server.overworld();
         CampData data = level.getDataStorage().computeIfAbsent(CampData::load, CampData::new, "dyvo_camp");
         if (data.condemned.contains(player.getUUID())) player.setGameMode(GameType.SPECTATOR);
+        if (data.ruin == null) Ruins.ensure(level, data); // руїни далеко від спавну
         if (data.built) return;
 
         BlockPos spawn = level.getSharedSpawnPos();
@@ -52,6 +62,33 @@ public class CampEvents {
         data.setDirty();
         player.sendSystemMessage(Component.literal(
                 "§7Десь поруч брязкотить залізо... (X: " + x + ", Y: " + y + ", Z: " + z + ")"));
+    }
+
+    /** Руїни храму (якщо їх ще немає — будує). */
+    static BlockPos ruinsFor(ServerLevel level) {
+        CampData data = level.getDataStorage().computeIfAbsent(CampData::load, CampData::new, "dyvo_camp");
+        return Ruins.ensure(level, data);
+    }
+
+    /** Під час нічної гри свічки можна запалювати правою кнопкою миші. */
+    @SubscribeEvent
+    public static void onCandleUse(PlayerInteractEvent.RightClickBlock event) {
+        if (event.getHand() != InteractionHand.MAIN_HAND) return;
+        if (!(event.getLevel() instanceof ServerLevel level) || !(event.getEntity() instanceof ServerPlayer player)) return;
+        if (player.isSpectator()) return;
+        BlockPos pos = event.getPos();
+        BlockState st = level.getBlockState(pos);
+        if (!(st.getBlock() instanceof CandleBlock)) return;
+        if (st.getValue(AbstractCandleBlock.LIT) || st.getValue(CandleBlock.WATERLOGGED)) return;
+        boolean game = false;
+        for (SavageEntity s : level.getEntitiesOfClass(SavageEntity.class, new AABB(pos).inflate(40.0))) {
+            if (s.candleGame()) game = true;
+        }
+        if (!game) return;
+        level.setBlock(pos, st.setValue(AbstractCandleBlock.LIT, true), 3);
+        level.playSound(null, pos, SoundEvents.FLINTANDSTEEL_USE, SoundSource.BLOCKS, 1.0F, 1.0F);
+        event.setCanceled(true);
+        event.setCancellationResult(InteractionResult.SUCCESS);
     }
 
     private static void build(ServerLevel level, BlockPos c) {
