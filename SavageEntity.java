@@ -739,7 +739,7 @@ public class SavageEntity extends PathfinderMob {
             clearArea();
             cleared = true;
         }
-        if (plan == null) plan = phaseB ? planB(site) : planA(site);
+        if (plan == null) plan = phaseB ? planB(site) : planA(site, false);
         if (timer % 3 != 0) return;
         if (buildIdx >= plan.size()) {
             plan = null;
@@ -798,7 +798,7 @@ public class SavageEntity extends PathfinderMob {
     }
 
     /** Храм 9×9, стіни заввишки 6. Фаза A — камінь, вівтар, вікно, факели. */
-    static List<Plan> planA(BlockPos site) {
+    static List<Plan> planA(BlockPos site, boolean ruins) {
         List<Plan> l = new ArrayList<>();
         int cx = site.getX();
         int cz = site.getZ();
@@ -832,14 +832,21 @@ public class SavageEntity extends PathfinderMob {
         }
         l.add(new Plan(new BlockPos(cx, y0 + 4, cz + 6),
                 Blocks.WALL_TORCH.defaultBlockState().setValue(WallTorchBlock.FACING, Direction.SOUTH)));
-        // вівтар: багаття під блоком редстоуну (звідси дим), угорі громовідвід,
-        // по боках вічний вогонь на незерняку
-        l.add(new Plan(new BlockPos(cx, y0 - 1, cz - 3), Blocks.CAMPFIRE.defaultBlockState()));
-        l.add(new Plan(new BlockPos(cx, y0, cz - 3), Blocks.REDSTONE_BLOCK.defaultBlockState()));
-        l.add(new Plan(new BlockPos(cx, y0 + 1, cz - 3), Blocks.LIGHTNING_ROD.defaultBlockState()));
-        for (int sx = -1; sx <= 1; sx += 2) {
-            l.add(new Plan(new BlockPos(cx + sx, y0 - 1, cz - 3), Blocks.NETHERRACK.defaultBlockState()));
-            l.add(new Plan(new BlockPos(cx + sx, y0, cz - 3), Blocks.FIRE.defaultBlockState()));
+        if (ruins) {
+            // лише для руїн: багаття під блоком редстоуну (звідси дим), угорі громовідвід,
+            // по боках вічний вогонь на незерняку
+            l.add(new Plan(new BlockPos(cx, y0 - 1, cz - 3), Blocks.CAMPFIRE.defaultBlockState()));
+            l.add(new Plan(new BlockPos(cx, y0, cz - 3), Blocks.REDSTONE_BLOCK.defaultBlockState()));
+            l.add(new Plan(new BlockPos(cx, y0 + 1, cz - 3), Blocks.LIGHTNING_ROD.defaultBlockState()));
+            for (int sx = -1; sx <= 1; sx += 2) {
+                l.add(new Plan(new BlockPos(cx + sx, y0 - 1, cz - 3), Blocks.NETHERRACK.defaultBlockState()));
+                l.add(new Plan(new BlockPos(cx + sx, y0, cz - 3), Blocks.FIRE.defaultBlockState()));
+            }
+        } else {
+            // справжній храм: вівтар із різьбленого каменю та свічки на ньому
+            l.add(new Plan(new BlockPos(cx, y0, cz - 3), Blocks.CHISELED_STONE_BRICKS.defaultBlockState()));
+            l.add(new Plan(new BlockPos(cx, y0 + 1, cz - 3), Blocks.CANDLE.defaultBlockState()
+                    .setValue(CandleBlock.CANDLES, 4).setValue(AbstractCandleBlock.LIT, true)));
         }
         // факели над малюнками на західній стіні
         for (int dz = -2; dz <= 2; dz += 2) {
