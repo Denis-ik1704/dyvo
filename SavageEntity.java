@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -89,6 +90,15 @@ public class SavageEntity extends PathfinderMob {
     private static final int SLAUGHTER = 23;   // хвилина за храмом
     private static final int BACK_TEMPLE = 24; // повертається
     private static final int END = 25;
+    private static final int CANDLE_INTRO = 26; // «боги не сплять», настає ніч
+    private static final int CANDLE_AWAY = 27;  // дикун за храмом, 2 хвилини свічки гаснуть
+    private static final int CANDLE_BACK = 28;  // повертається до храму
+    private static final int CANDLE_CHECK = 29; // перевіряє свічки
+    private static final int DAWN = 30;         // «так і знав»
+    private static final int LEAD_RUINS = 31;   // веде до руїн
+    private static final int RUINS_TALK = 32;   // розповідь про минулого бога
+    private static final int RETURN_TEMPLE = 33;
+    private static final int CANDLE_GAME_TICKS = 2400; // 2 хвилини
 
     // швидкості (базове значення атрибута). SNEAK ≈ 1.7 блока/с (0.04). Хочете швидше чи повільніше — міняйте це число.
     private static final double SPEED_SNEAK = 0.04;
@@ -109,6 +119,7 @@ public class SavageEntity extends PathfinderMob {
     private BlockPos site;
     private BlockPos tree;
     private BlockPos altar;
+    private BlockPos ruin;
     private Set<BlockPos> before;
     private final List<ItemStack> gifts = new ArrayList<>();
     private ArrayDeque<BlockPos> chopQueue;
@@ -291,6 +302,14 @@ public class SavageEntity extends PathfinderMob {
             case GO_BEHIND -> tickGoBehind();
             case SLAUGHTER -> tickSlaughter();
             case BACK_TEMPLE -> tickBackTemple();
+            case CANDLE_INTRO -> tickCandleIntro();
+            case CANDLE_AWAY -> tickCandleAway();
+            case CANDLE_BACK -> tickCandleBack();
+            case CANDLE_CHECK -> tickCandleCheck();
+            case DAWN -> tickDawn();
+            case LEAD_RUINS -> tickLeadRuins();
+            case RUINS_TALK -> tickRuinsTalk();
+            case RETURN_TEMPLE -> tickReturnTemple();
             default -> { }
         }
         if (!decorated && cleared && site != null && stage >= CALL_SHEEP && timer % 20 == 5) {
@@ -415,7 +434,7 @@ public class SavageEntity extends PathfinderMob {
 
     // ---------------------------------------------------------------- допоміжне
 
-    private record Plan(BlockPos pos, BlockState state) { }
+    record Plan(BlockPos pos, BlockState state) { }
 
     private static final int WOOD_NEEDED = 64; // колода = 4 очки, дошка = 1
 
@@ -720,7 +739,7 @@ public class SavageEntity extends PathfinderMob {
             clearArea();
             cleared = true;
         }
-        if (plan == null) plan = phaseB ? planB() : planA();
+        if (plan == null) plan = phaseB ? planB(site) : planA(site);
         if (timer % 3 != 0) return;
         if (buildIdx >= plan.size()) {
             plan = null;
@@ -757,7 +776,7 @@ public class SavageEntity extends PathfinderMob {
         }
     }
 
-    private static int hash(int x, int y, int z) {
+    static int hash(int x, int y, int z) {
         return Math.floorMod(x * 73856093 ^ y * 19349663 ^ z * 83492791, 100);
     }
 
@@ -779,7 +798,7 @@ public class SavageEntity extends PathfinderMob {
     }
 
     /** Храм 9×9, стіни заввишки 6. Фаза A — камінь, вівтар, вікно, факели. */
-    private List<Plan> planA() {
+    static List<Plan> planA(BlockPos site) {
         List<Plan> l = new ArrayList<>();
         int cx = site.getX();
         int cz = site.getZ();
@@ -813,10 +832,15 @@ public class SavageEntity extends PathfinderMob {
         }
         l.add(new Plan(new BlockPos(cx, y0 + 4, cz + 6),
                 Blocks.WALL_TORCH.defaultBlockState().setValue(WallTorchBlock.FACING, Direction.SOUTH)));
-        // вівтар із різьбленого каменю під вікном і свічка на ньому
-        l.add(new Plan(new BlockPos(cx, y0, cz - 3), Blocks.CHISELED_STONE_BRICKS.defaultBlockState()));
-        l.add(new Plan(new BlockPos(cx, y0 + 1, cz - 3),
-                Blocks.CANDLE.defaultBlockState().setValue(AbstractCandleBlock.LIT, true)));
+        // вівтар: багаття під блоком редстоуну (звідси дим), угорі громовідвід,
+        // по боках вічний вогонь на незерняку
+        l.add(new Plan(new BlockPos(cx, y0 - 1, cz - 3), Blocks.CAMPFIRE.defaultBlockState()));
+        l.add(new Plan(new BlockPos(cx, y0, cz - 3), Blocks.REDSTONE_BLOCK.defaultBlockState()));
+        l.add(new Plan(new BlockPos(cx, y0 + 1, cz - 3), Blocks.LIGHTNING_ROD.defaultBlockState()));
+        for (int sx = -1; sx <= 1; sx += 2) {
+            l.add(new Plan(new BlockPos(cx + sx, y0 - 1, cz - 3), Blocks.NETHERRACK.defaultBlockState()));
+            l.add(new Plan(new BlockPos(cx + sx, y0, cz - 3), Blocks.FIRE.defaultBlockState()));
+        }
         // факели над малюнками на західній стіні
         for (int dz = -2; dz <= 2; dz += 2) {
             l.add(new Plan(new BlockPos(cx - 3, y0 + 4, cz + dz),
@@ -826,7 +850,7 @@ public class SavageEntity extends PathfinderMob {
     }
 
     /** Фаза B — з дерева: двері, драбина, балкон із перилами, дах. */
-    private List<Plan> planB() {
+    static List<Plan> planB(BlockPos site) {
         List<Plan> l = new ArrayList<>();
         int cx = site.getX();
         int cz = site.getZ();
@@ -865,56 +889,58 @@ public class SavageEntity extends PathfinderMob {
 
     /** Невидимі рамки з ліжком, редстоуном і хлібом на західній стіні та багато свічок. */
     private void hangFrames() {
-        if (site == null) return;
+        if (site == null || !(level() instanceof ServerLevel sl)) return;
+        decorate(sl, site);
+    }
+
+    static void decorate(ServerLevel level, BlockPos site) {
         int cx = site.getX();
         int cz = site.getZ();
         int y0 = site.getY();
 
         // малюнки зі старої версії мода більше не потрібні
-        for (Painting p : level().getEntitiesOfClass(Painting.class,
+        for (Painting p : level.getEntitiesOfClass(Painting.class,
                 new AABB(cx - 5, y0 - 1, cz - 5, cx + 6, y0 + 8, cz + 6))) {
             p.discard();
         }
 
         int wx = cx - 3; // клітинка перед західною стіною, рамки дивляться на схід
-        frame(wx, y0 + 2, cz - 2, new ItemStack(Items.RED_BED));
-        frame(wx, y0 + 2, cz, new ItemStack(Items.REDSTONE));
-        frame(wx, y0 + 2, cz + 2, new ItemStack(Items.BREAD));
+        frame(level, wx, y0 + 2, cz - 2, new ItemStack(Items.RED_BED));
+        frame(level, wx, y0 + 2, cz, new ItemStack(Items.REDSTONE));
+        frame(level, wx, y0 + 2, cz + 2, new ItemStack(Items.BREAD));
 
-        // свічки: на вівтарі, вздовж північної стіни, біля вівтаря і по кутах
-        level().setBlock(new BlockPos(cx, y0 + 1, cz - 3), Blocks.CANDLE.defaultBlockState()
-                .setValue(CandleBlock.CANDLES, 4).setValue(AbstractCandleBlock.LIT, true), 3);
+        // свічки: вздовж північної стіни, біля вівтаря і по кутах
         for (int dx = -3; dx <= 3; dx++) {
-            if (dx != 0) putCandle(cx + dx, y0, cz - 3, 1 + hash(cx + dx, y0, cz) % 4);
+            if (dx != 0) putCandle(level, cx + dx, y0, cz - 3, 1 + hash(cx + dx, y0, cz) % 4);
         }
-        putCandle(cx - 1, y0, cz - 2, 3);
-        putCandle(cx + 1, y0, cz - 2, 3);
-        putCandle(cx - 3, y0, cz - 1, 2);
-        putCandle(cx - 3, y0, cz + 1, 2);
-        putCandle(cx - 3, y0, cz + 3, 4);
-        putCandle(cx - 2, y0, cz + 3, 2);
-        putCandle(cx + 2, y0, cz + 3, 2);
-        putCandle(cx + 3, y0, cz - 2, 3);
-        putCandle(cx + 3, y0, cz - 1, 1);
+        putCandle(level, cx - 1, y0, cz - 2, 3);
+        putCandle(level, cx + 1, y0, cz - 2, 3);
+        putCandle(level, cx - 3, y0, cz - 1, 2);
+        putCandle(level, cx - 3, y0, cz + 1, 2);
+        putCandle(level, cx - 3, y0, cz + 3, 4);
+        putCandle(level, cx - 2, y0, cz + 3, 2);
+        putCandle(level, cx + 2, y0, cz + 3, 2);
+        putCandle(level, cx + 3, y0, cz - 2, 3);
+        putCandle(level, cx + 3, y0, cz - 1, 1);
     }
 
-    private void putCandle(int x, int y, int z, int count) {
+    private static void putCandle(ServerLevel level, int x, int y, int z, int count) {
         BlockPos p = new BlockPos(x, y, z);
-        if (!level().getBlockState(p).isAir()) return;
-        if (!level().getBlockState(p.below()).isFaceSturdy(level(), p.below(), Direction.UP)) return;
-        level().setBlock(p, Blocks.CANDLE.defaultBlockState()
+        if (!level.getBlockState(p).isAir()) return;
+        if (!level.getBlockState(p.below()).isFaceSturdy(level, p.below(), Direction.UP)) return;
+        level.setBlock(p, Blocks.CANDLE.defaultBlockState()
                 .setValue(CandleBlock.CANDLES, Math.max(1, Math.min(4, count)))
                 .setValue(AbstractCandleBlock.LIT, true), 3);
     }
 
-    private void frame(int x, int y, int z, ItemStack stack) {
+    private static void frame(ServerLevel level, int x, int y, int z, ItemStack stack) {
         BlockPos pos = new BlockPos(x, y, z);
-        if (!level().getEntitiesOfClass(ItemFrame.class, new AABB(pos)).isEmpty()) return;
-        ItemFrame f = new ItemFrame(level(), pos, Direction.EAST);
+        if (!level.getEntitiesOfClass(ItemFrame.class, new AABB(pos)).isEmpty()) return;
+        ItemFrame f = new ItemFrame(level, pos, Direction.EAST);
         f.setItem(stack);
         f.setInvisible(true);
         f.setInvulnerable(true);
-        if (f.survives()) level().addFreshEntity(f);
+        if (f.survives()) level.addFreshEntity(f);
     }
 
     private void sayAll(String text) {
@@ -1069,12 +1095,16 @@ public class SavageEntity extends PathfinderMob {
     }
 
     private boolean leadTo(BlockPos target) {
+        return leadTo(target, SPEED_LEAD_BPS);
+    }
+
+    private boolean leadTo(BlockPos target, double bps) {
         Player player = level().getNearestPlayer(this, 200.0);
         if (player != null && distanceToSqr(player) > 12.0 * 12.0) {
             if (timer % 200 == 0) say("Ходи за мною, о боже, я зачекаю.");
             return false;
         }
-        stepToward(target, SPEED_LEAD_BPS);
+        stepToward(target, bps);
         double dx = target.getX() + 0.5 - getX();
         double dz = target.getZ() + 0.5 - getZ();
         return dx * dx + dz * dz < 4.0;
@@ -1207,9 +1237,148 @@ public class SavageEntity extends PathfinderMob {
         }
     }
 
+    private BlockPos templeInside() {
+        return new BlockPos(site.getX(), site.getY(), site.getZ() + 1);
+    }
+
+    private boolean near(BlockPos t, double r) {
+        double dx = t.getX() + 0.5 - getX();
+        double dz = t.getZ() + 0.5 - getZ();
+        return dx * dx + dz * dz < r * r;
+    }
+
     private void tickBackTemple() {
-        if (route == null) setRoute(site.getX() + 7, site.getZ() - 8, site.getX() + 7, site.getZ() + 6, site.getX(), site.getZ() + 7);
-        if (walkRoute(SPEED_WALK_BPS)) setStage(END);
+        // обходить храм і заходить досередини
+        stepToward(templeInside(), SPEED_WALK_BPS);
+        if (near(templeInside(), 2.0)) setStage(CANDLE_INTRO);
+    }
+
+    // ------------------------------------------------ ніч зі свічками
+
+    /** Усі свічки храму (запалені й погашені). */
+    private List<BlockPos> candles() {
+        List<BlockPos> l = new ArrayList<>();
+        if (site == null) return l;
+        for (int dx = -4; dx <= 4; dx++) {
+            for (int dz = -4; dz <= 4; dz++) {
+                for (int y = site.getY(); y <= site.getY() + 7; y++) {
+                    BlockPos p = new BlockPos(site.getX() + dx, y, site.getZ() + dz);
+                    if (level().getBlockState(p).getBlock() instanceof CandleBlock) l.add(p);
+                }
+            }
+        }
+        return l;
+    }
+
+    private void lightAllCandles() {
+        for (BlockPos p : candles()) {
+            BlockState st = level().getBlockState(p);
+            if (!st.getValue(AbstractCandleBlock.LIT) && !st.getValue(CandleBlock.WATERLOGGED)) {
+                level().setBlock(p, st.setValue(AbstractCandleBlock.LIT, true), 3);
+            }
+        }
+    }
+
+    private void extinguishRandom() {
+        List<BlockPos> lit = new ArrayList<>();
+        for (BlockPos p : candles()) {
+            if (level().getBlockState(p).getValue(AbstractCandleBlock.LIT)) lit.add(p);
+        }
+        if (lit.isEmpty() || !(level() instanceof ServerLevel sl)) return;
+        BlockPos p = lit.get(random.nextInt(lit.size()));
+        sl.setBlock(p, sl.getBlockState(p).setValue(AbstractCandleBlock.LIT, false), 3);
+        sl.playSound(null, p, SoundEvents.CANDLE_EXTINGUISH, SoundSource.BLOCKS, 1.0F, 1.0F);
+        sl.sendParticles(ParticleTypes.SMOKE, p.getX() + 0.5, p.getY() + 0.6, p.getZ() + 0.5, 6, 0.1, 0.1, 0.1, 0.01);
+    }
+
+    private boolean anyCandleOut() {
+        for (BlockPos p : candles()) {
+            if (!level().getBlockState(p).getValue(AbstractCandleBlock.LIT)) return true;
+        }
+        return false;
+    }
+
+    /** Зараз іде нічна гра: свічки можна запалювати правою кнопкою. */
+    public boolean candleGame() {
+        return stage == CANDLE_AWAY || stage == CANDLE_BACK;
+    }
+
+    private void tickCandleIntro() {
+        if (timer == 20) say("Боги не сплять, о боже. Тож за цю ніч жодна свічка в храмі не має згаснути.");
+        if (timer == 80 && level() instanceof ServerLevel sl) {
+            lightAllCandles();
+            long t = sl.getDayTime();
+            long m = t % 24000L;
+            long base = t - m;
+            if (m < 13000L) sl.setDayTime(base + 13000L);
+            else if (m > 22000L) sl.setDayTime(base + 24000L + 13000L);
+        }
+        if (timer == 100) say("Я скоро повернуся.");
+        if (timer >= 120) setStage(CANDLE_AWAY);
+    }
+
+    private void tickCandleAway() {
+        BlockPos away = new BlockPos(site.getX(), site.getY(), site.getZ() - 11);
+        if (!near(away, 2.0)) stepToward(away, SPEED_WALK_BPS);
+        if (timer % 20 == 10 && random.nextInt(3) == 0) extinguishRandom();
+        if (timer >= CANDLE_GAME_TICKS) setStage(CANDLE_BACK);
+    }
+
+    private void tickCandleBack() {
+        stepToward(templeInside(), SPEED_WALK_BPS);
+        if (near(templeInside(), 2.0)) setStage(CANDLE_CHECK);
+    }
+
+    private void tickCandleCheck() {
+        if (timer < 40) return;
+        if (anyCandleOut()) {
+            ServerLevel sl = (ServerLevel) level();
+            Player target = portraitId != null ? sl.getPlayerByUUID(portraitId) : null;
+            if (target == null) target = level().getNearestPlayer(this, 200.0);
+            String text = "СВІЧКА ЗГАСЛА! Боги не сплять! Ти не бог!";
+            if (target instanceof ServerPlayer sp && !sp.isCreative() && !sp.isSpectator()) {
+                CampEvents.condemn(sp, this, text);
+            } else {
+                say(text);
+            }
+            setStage(END);
+        } else {
+            say("Так і знав.");
+            setStage(DAWN);
+        }
+    }
+
+    private void tickDawn() {
+        if (timer == 20 && level() instanceof ServerLevel sl) {
+            long t = sl.getDayTime();
+            sl.setDayTime(t - t % 24000L + 24000L); // ранок
+        }
+        if (timer == 80) say("Я хочу привести тебе в одне місце, о боже. Прослідуй за мною.");
+        if (timer >= 120) setStage(LEAD_RUINS);
+    }
+
+    private void tickLeadRuins() {
+        if (ruin == null && level() instanceof ServerLevel sl) ruin = CampEvents.ruinsFor(sl);
+        if (ruin == null) {
+            say("Я не знайшов дороги до того місця... Нехай це буде іншим разом.");
+            setStage(END);
+            return;
+        }
+        BlockPos inside = new BlockPos(ruin.getX(), ruin.getY(), ruin.getZ() + 1);
+        if (leadTo(inside)) setStage(RUINS_TALK);
+    }
+
+    private void tickRuinsTalk() {
+        if (timer == 20) say("Дивись, о боже. Це руїни такого самого храму, як наш.");
+        if (timer == 100) say("Тут жив минулий бог. Але коли в нього влучила блискавка, він заснув.");
+        if (timer == 180) say("Виходить, він не був богом...");
+        if (timer == 260) say("Повертаймося до храму, о боже.");
+        if (timer >= 300) setStage(RETURN_TEMPLE);
+    }
+
+    private void tickReturnTemple() {
+        if (site == null) return;
+        if (leadTo(templeInside(), SPEED_WALK_BPS)) setStage(END);
     }
 
     private void spawnPen() {
@@ -1522,6 +1691,7 @@ public class SavageEntity extends PathfinderMob {
         if (home != null) tag.putLong("DyvoHome", home.asLong());
         if (site != null) tag.putLong("DyvoSite", site.asLong());
         if (altar != null) tag.putLong("DyvoAltar", altar.asLong());
+        if (ruin != null) tag.putLong("DyvoRuin", ruin.asLong());
         ListTag list = new ListTag();
         for (ItemStack s : gifts) list.add(s.save(new CompoundTag()));
         tag.put("DyvoGifts", list);
@@ -1544,6 +1714,7 @@ public class SavageEntity extends PathfinderMob {
         if (tag.contains("DyvoHome")) home = BlockPos.of(tag.getLong("DyvoHome"));
         if (tag.contains("DyvoSite")) site = BlockPos.of(tag.getLong("DyvoSite"));
         if (tag.contains("DyvoAltar")) altar = BlockPos.of(tag.getLong("DyvoAltar"));
+        if (tag.contains("DyvoRuin")) ruin = BlockPos.of(tag.getLong("DyvoRuin"));
         gifts.clear();
         ListTag list = tag.getList("DyvoGifts", Tag.TAG_COMPOUND);
         for (int i = 0; i < list.size(); i++) gifts.add(ItemStack.of(list.getCompound(i)));
