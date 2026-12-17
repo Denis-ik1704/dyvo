@@ -33,6 +33,7 @@ processResources {
     from('en_us.json') { into 'assets/dyvo/lang' }
     from('uk_ua.json') { into 'assets/dyvo/lang' }
     from('savage.png') { into 'assets/dyvo/textures/entity' }
+    from('ruins.nbt') { into 'data/dyvo/structures' }
 }
 
 tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
