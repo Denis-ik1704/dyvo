@@ -138,7 +138,7 @@ public final class Ruins {
             }
         }
         // той самий храм, що будує дикун
-        List<SavageEntity.Plan> all = new java.util.ArrayList<>(SavageEntity.planA(site));
+        List<SavageEntity.Plan> all = new java.util.ArrayList<>(SavageEntity.planA(site, true));
         all.addAll(SavageEntity.planB(site));
         for (SavageEntity.Plan p : all) level.setBlock(p.pos(), p.state(), 2);
         SavageEntity.decorate(level, site);
