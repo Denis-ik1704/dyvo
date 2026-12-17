@@ -1262,13 +1262,13 @@ public class SavageEntity extends PathfinderMob {
 
     // ------------------------------------------------ ніч зі свічками
 
-    /** Усі свічки храму (запалені й погашені). */
+    /** Свічки біля вівтаря (запалені й погашені): лише вони гаснуть і лише їх перевіряють. */
     private List<BlockPos> candles() {
         List<BlockPos> l = new ArrayList<>();
         if (site == null) return l;
-        for (int dx = -4; dx <= 4; dx++) {
-            for (int dz = -4; dz <= 4; dz++) {
-                for (int y = site.getY(); y <= site.getY() + 7; y++) {
+        for (int dx = -3; dx <= 3; dx++) {
+            for (int dz = -3; dz <= -2; dz++) {
+                for (int y = site.getY(); y <= site.getY() + 2; y++) {
                     BlockPos p = new BlockPos(site.getX() + dx, y, site.getZ() + dz);
                     if (level().getBlockState(p).getBlock() instanceof CandleBlock) l.add(p);
                 }
