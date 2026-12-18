@@ -13,7 +13,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
+import org.joml.Vector3f;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -102,6 +104,11 @@ public class SavageEntity extends PathfinderMob {
     private static final int RETURN_TEMPLE = 33;
     private static final int RUINS_WAIT = 34;   // чекає, поки гравець торкнеться його
     private static final int RETURN_FADE = 35;  // екран тухне, повернення до храму
+    private static final int THIRD_INTRO = 36;  // «зачекай у храмі, я принесу третій дар»
+    private static final int THIRD_AWAY = 37;   // його немає, двері заблоковано
+    private static final int THIRD_BACK = 38;   // повертається з жителем на руках
+    private static final int THIRD_OFFER = 39;  // тримає закривавленого жителя
+    private static final int THIRD_AWAY_TICKS = 1800; // 1.5 хвилини
     private static final int CANDLE_GAME_TICKS = 2400; // 2 хвилини
 
     // швидкості (базове значення атрибута). SNEAK ≈ 1.7 блока/с (0.04). Хочете швидше чи повільніше — міняйте це число.
@@ -141,6 +148,8 @@ public class SavageEntity extends PathfinderMob {
     private int woodPoints = 0;
     private UUID sheepId;
     private Sheep sheep;
+    private UUID villagerId;
+    private Villager villager;
     private List<Plan> plan;
     private int side = 1;
     private List<BlockPos> path;
@@ -225,6 +234,7 @@ public class SavageEntity extends PathfinderMob {
             case WAIT_HOUSE -> say(HOUSE_RULES);
             case BUILD_A, BUILD_B -> say("Я будую наш храм, о боже. Займайся своїми божими справами!");
             case PORTRAIT -> say("Не ворушись, о боже, я ще малюю!");
+            case THIRD_OFFER -> say("Це мій третій дар, о боже!");
             case RUINS_WAIT -> {
                 say("Повертаємось до храму, о боже.");
                 setStage(RETURN_FADE);
@@ -320,6 +330,10 @@ public class SavageEntity extends PathfinderMob {
             case RETURN_TEMPLE -> tickReturnTemple();
             case RUINS_WAIT -> { }
             case RETURN_FADE -> tickReturnFade();
+            case THIRD_INTRO -> tickThirdIntro();
+            case THIRD_AWAY -> tickThirdAway();
+            case THIRD_BACK -> tickThirdBack();
+            case THIRD_OFFER -> tickThirdOffer();
             default -> { }
         }
         if (!decorated && cleared && site != null && stage >= CALL_SHEEP && timer % 20 == 5) {
@@ -1435,7 +1449,87 @@ public class SavageEntity extends PathfinderMob {
             jumpTo(site);
             moveTo(site.getX() + 0.5, site.getY(), site.getZ() + 1.5, 0.0F, 0.0F);
         }
-        if (timer >= 110) setStage(END);
+        if (timer >= 110) setStage(THIRD_INTRO);
+    }
+
+    // ------------------------------------------------ третій дар
+
+    /** Поки дикуна немає, гравець не може торкатися дверей. */
+    public boolean doorsLocked() {
+        return stage == THIRD_AWAY;
+    }
+
+    private void tickThirdIntro() {
+        if (timer == 20) say("Зачекай у храмі, о боже. Я принесу тобі третій дар.");
+        if (timer >= 80) setStage(THIRD_AWAY);
+    }
+
+    private void tickThirdAway() {
+        BlockPos away = new BlockPos(site.getX(), site.getY(), site.getZ() - 11);
+        if (!near(away, 2.0)) stepToward(away, SPEED_WALK_BPS);
+        if (timer >= THIRD_AWAY_TICKS) {
+            spawnVillager();
+            entityData.set(DATA_OFFER, 3);
+            setStage(THIRD_BACK);
+        }
+    }
+
+    private void tickThirdBack() {
+        stepToward(templeInside(), SPEED_WALK_BPS);
+        holdVillager();
+        if (near(templeInside(), 2.0)) setStage(THIRD_OFFER);
+    }
+
+    private void tickThirdOffer() {
+        Player p = level().getNearestPlayer(this, 30.0);
+        if (p != null) {
+            double yaw = Math.toDegrees(Math.atan2(p.getZ() - getZ(), p.getX() - getX())) - 90.0;
+            setYRot((float) yaw);
+            yBodyRot = (float) yaw;
+            getLookControl().setLookAt(p, 30.0F, 30.0F);
+        }
+        holdVillager();
+        if (timer == 20) say("Третій дар, о боже. Приймай.");
+    }
+
+    private void spawnVillager() {
+        if (!(level() instanceof ServerLevel sl)) return;
+        if (villager == null && villagerId != null) {
+            Entity e = sl.getEntity(villagerId);
+            if (e instanceof Villager v) villager = v;
+        }
+        if (villager == null || !villager.isAlive()) {
+            Villager v = EntityType.VILLAGER.create(sl);
+            if (v == null) return;
+            v.setNoAi(true);
+            v.setNoGravity(true);
+            v.setInvulnerable(true);
+            v.setPersistenceRequired();
+            v.setCustomName(Component.literal("Закривавлений житель"));
+            v.setCustomNameVisible(false);
+            v.moveTo(getX(), getY() + 0.1, getZ(), yBodyRot, 0.0F);
+            sl.addFreshEntity(v);
+            villager = v;
+            villagerId = v.getUUID();
+        }
+    }
+
+    private void holdVillager() {
+        spawnVillager();
+        if (villager == null || !(level() instanceof ServerLevel sl)) return;
+        double rad = Math.toRadians(yBodyRot);
+        double x = getX() - Math.sin(rad) * 0.9;
+        double z = getZ() + Math.cos(rad) * 0.9;
+        villager.moveTo(x, getY() + 0.1, z, yBodyRot, 0.0F);
+        villager.setDeltaMovement(0, 0, 0);
+        // кров: червоні краплі навколо жителя
+        if (tickCount % 4 == 0) {
+            sl.sendParticles(new DustParticleOptions(new Vector3f(0.65F, 0.0F, 0.0F), 1.3F),
+                    x, getY() + 1.1, z, 5, 0.25, 0.5, 0.25, 0.0);
+        }
+        if (tickCount % 120 == 0) {
+            sl.playSound(null, villager.blockPosition(), SoundEvents.VILLAGER_HURT, SoundSource.NEUTRAL, 0.6F, 0.8F);
+        }
     }
 
     private void tickReturnTemple() {
@@ -1766,6 +1860,7 @@ public class SavageEntity extends PathfinderMob {
         tag.putBoolean("DyvoCleared", cleared);
         tag.putInt("DyvoWood", woodPoints);
         if (sheepId != null) tag.putUUID("DyvoSheep", sheepId);
+        if (villagerId != null) tag.putUUID("DyvoVillager", villagerId);
     }
 
     @Override
@@ -1789,8 +1884,10 @@ public class SavageEntity extends PathfinderMob {
         cleared = tag.getBoolean("DyvoCleared");
         woodPoints = tag.getInt("DyvoWood");
         if (tag.hasUUID("DyvoSheep")) sheepId = tag.getUUID("DyvoSheep");
+        if (tag.hasUUID("DyvoVillager")) villagerId = tag.getUUID("DyvoVillager");
         entityData.set(DATA_CAPTIVE, stage == CAPTIVE);
-        entityData.set(DATA_OFFER, stage == OFFERING ? 1 : stage == SHEEP_OFFER ? 2 : 0);
+        entityData.set(DATA_OFFER, stage == OFFERING ? 1 : stage == SHEEP_OFFER ? 2
+                : (stage == THIRD_BACK || stage == THIRD_OFFER) ? 3 : 0);
         if (stage == LEADING) setSpeed(SPEED_SNEAK);
         if (stage == WAITING || stage == FREED) before = null;
         if (stage == LEADING && site == null) stage = FIND_TEMPLE;
