@@ -41,6 +41,8 @@ import net.minecraft.world.entity.PathfinderMob;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.animal.Sheep;
 import net.minecraft.world.entity.decoration.ItemFrame;
@@ -98,6 +100,8 @@ public class SavageEntity extends PathfinderMob {
     private static final int LEAD_RUINS = 31;   // веде до руїн
     private static final int RUINS_TALK = 32;   // розповідь про минулого бога
     private static final int RETURN_TEMPLE = 33;
+    private static final int RUINS_WAIT = 34;   // чекає, поки гравець торкнеться його
+    private static final int RETURN_FADE = 35;  // екран тухне, повернення до храму
     private static final int CANDLE_GAME_TICKS = 2400; // 2 хвилини
 
     // швидкості (базове значення атрибута). SNEAK ≈ 1.7 блока/с (0.04). Хочете швидше чи повільніше — міняйте це число.
@@ -221,6 +225,10 @@ public class SavageEntity extends PathfinderMob {
             case WAIT_HOUSE -> say(HOUSE_RULES);
             case BUILD_A, BUILD_B -> say("Я будую наш храм, о боже. Займайся своїми божими справами!");
             case PORTRAIT -> say("Не ворушись, о боже, я ще малюю!");
+            case RUINS_WAIT -> {
+                say("Повертаємось до храму, о боже.");
+                setStage(RETURN_FADE);
+            }
             case RULES -> say("Пам'ятай правила, о боже: боги не їдять, не мають крові й не сплять.");
             default -> say("Зачекай, мій боже, я працюю для тебе...");
         }
@@ -310,6 +318,8 @@ public class SavageEntity extends PathfinderMob {
             case LEAD_RUINS -> tickLeadRuins();
             case RUINS_TALK -> tickRuinsTalk();
             case RETURN_TEMPLE -> tickReturnTemple();
+            case RUINS_WAIT -> { }
+            case RETURN_FADE -> tickReturnFade();
             default -> { }
         }
         if (!decorated && cleared && site != null && stage >= CALL_SHEEP && timer % 20 == 5) {
@@ -1364,6 +1374,40 @@ public class SavageEntity extends PathfinderMob {
         if (timer >= 120) setStage(LEAD_RUINS);
     }
 
+    /** Гравці поруч із дикуном: їм гаснe екран на час «переходу». */
+    private List<ServerPlayer> companions() {
+        List<ServerPlayer> l = new ArrayList<>();
+        if (!(level() instanceof ServerLevel sl)) return l;
+        for (ServerPlayer p : sl.players()) {
+            if (!p.isSpectator() && p.distanceToSqr(this) < 40.0 * 40.0) l.add(p);
+        }
+        return l;
+    }
+
+    private void blackout() {
+        for (ServerPlayer p : companions()) {
+            p.addEffect(new MobEffectInstance(MobEffects.BLINDNESS, 100, 0, false, false, false));
+        }
+    }
+
+    /** Переносить дикуна й гравців до точки перед входом у будівлю (у темряві). */
+    private void jumpTo(BlockPos center) {
+        if (!(level() instanceof ServerLevel sl)) return;
+        for (int cx = (center.getX() - 8) >> 4; cx <= (center.getX() + 8) >> 4; cx++) {
+            for (int cz = (center.getZ() - 8) >> 4; cz <= (center.getZ() + 12) >> 4; cz++) sl.getChunk(cx, cz);
+        }
+        int px = center.getX();
+        int pz = center.getZ() + 8;
+        int py = sl.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, px, pz);
+        for (ServerPlayer p : companions()) {
+            p.teleportTo(sl, px + 0.5, py, pz + 0.5, 180.0F, 0.0F);
+        }
+        path = null;
+        pathGoal = null;
+        moveTo(center.getX() + 0.5, center.getY(), center.getZ() + 1.5, 0.0F, 0.0F);
+        setDeltaMovement(0.0, 0.0, 0.0);
+    }
+
     private void tickLeadRuins() {
         if (ruin == null && level() instanceof ServerLevel sl) ruin = CampEvents.ruinsFor(sl);
         if (ruin == null) {
@@ -1371,16 +1415,27 @@ public class SavageEntity extends PathfinderMob {
             setStage(END);
             return;
         }
-        BlockPos inside = new BlockPos(ruin.getX(), ruin.getY(), ruin.getZ() + 1);
-        if (leadTo(inside)) setStage(RUINS_TALK);
+        if (timer == 1) blackout();
+        if (timer == 45) jumpTo(ruin);
+        if (timer >= 110) setStage(RUINS_TALK);
     }
 
     private void tickRuinsTalk() {
         if (timer == 20) say("Дивись, о боже. Це руїни такого самого храму, як наш.");
         if (timer == 100) say("Тут жив минулий бог. Але коли в нього влучила блискавка, він заснув.");
         if (timer == 180) say("Виходить, він не був богом...");
-        if (timer == 260) say("Повертаймося до храму, о боже.");
-        if (timer >= 300) setStage(RETURN_TEMPLE);
+        if (timer == 260) say("Повертаймося до храму, о боже. Торкнися мене — і ми повернемось.");
+        if (timer >= 270) setStage(RUINS_WAIT);
+    }
+
+    private void tickReturnFade() {
+        if (site == null) return;
+        if (timer == 1) blackout();
+        if (timer == 45) {
+            jumpTo(site);
+            moveTo(site.getX() + 0.5, site.getY(), site.getZ() + 1.5, 0.0F, 0.0F);
+        }
+        if (timer >= 110) setStage(END);
     }
 
     private void tickReturnTemple() {
