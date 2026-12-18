@@ -1,7 +1,10 @@
 package ua.dyvo;
 
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
+import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.MobRenderer;
+import net.minecraft.client.renderer.entity.VillagerRenderer;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.EntityRenderersEvent;
@@ -19,6 +22,12 @@ public class ClientSetup {
     @SubscribeEvent
     public static void renderers(EntityRenderersEvent.RegisterRenderers event) {
         event.registerEntityRenderer(DyvoMod.SAVAGE.get(), SavageRenderer::new);
+    }
+
+    @SubscribeEvent
+    public static void addLayers(EntityRenderersEvent.AddLayers event) {
+        EntityRenderer<?> r = event.getRenderer(EntityType.VILLAGER);
+        if (r instanceof VillagerRenderer vr) vr.addLayer(new BloodLayer(vr));
     }
 
     static class SavageRenderer extends MobRenderer<SavageEntity, SavageModel> {
