@@ -22,6 +22,7 @@ import net.minecraftforge.event.entity.living.LivingEntityUseItemEvent;
 import net.minecraftforge.event.entity.player.PlayerEvent;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -89,6 +90,22 @@ public class CampEvents {
         level.playSound(null, pos, SoundEvents.FLINTANDSTEEL_USE, SoundSource.BLOCKS, 1.0F, 1.0F);
         event.setCanceled(true);
         event.setCancellationResult(InteractionResult.SUCCESS);
+    }
+
+    /** Поки дикун приносить третій дар, двері (і люки, хвіртки) не відчиняються. */
+    @SubscribeEvent
+    public static void onDoorUse(PlayerInteractEvent.RightClickBlock event) {
+        if (!(event.getLevel() instanceof ServerLevel level) || !(event.getEntity() instanceof ServerPlayer player)) return;
+        if (player.isSpectator() || player.isCreative()) return;
+        BlockState st = level.getBlockState(event.getPos());
+        if (!(st.is(BlockTags.DOORS) || st.is(BlockTags.TRAPDOORS) || st.is(BlockTags.FENCE_GATES))) return;
+        for (SavageEntity s : level.getEntitiesOfClass(SavageEntity.class, player.getBoundingBox().inflate(150.0))) {
+            if (s.doorsLocked()) {
+                event.setCanceled(true);
+                event.setCancellationResult(InteractionResult.FAIL);
+                return;
+            }
+        }
     }
 
     private static void build(ServerLevel level, BlockPos c) {
