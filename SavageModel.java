@@ -96,11 +96,11 @@ public class SavageModel extends EntityModel<SavageEntity> {
         head.xRot = headPitch * ((float) Math.PI / 180F);
         trap.visible = entity.isCaptive();
         boolean offering = entity.isOffering();
-        gift.visible = offering;
+        gift.visible = entity.offerKind() == 1;
         float swing = (float) Math.cos(limbSwing * 0.6662F) * 1.2F * limbSwingAmount;
         rightLeg.xRot = swing;
         leftLeg.xRot = -swing;
-        leftArm.xRot = -swing * 0.6F;
+        leftArm.xRot = entity.offerKind() >= 2 ? -1.45F : -swing * 0.6F;
         rightArm.xRot = offering ? -1.45F : swing * 0.6F;
     }
 
