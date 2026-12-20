@@ -304,7 +304,7 @@ public class SavageEntity extends PathfinderMob {
                 if (timer >= 100) setStage(WAIT_HOUSE);
             }
             case WAIT_HOUSE -> {
-                if (timer % 40 == 0 && houseBuilt()) {
+                if (timer % 40 == 0 && (creativeNear() || houseBuilt())) {
                     say("Яка чудова оселя! Тепер я добудую наш храм.");
                     setStage(BUILD_B);
                 } else if (timer % 2400 == 2399) {
@@ -1268,6 +1268,12 @@ public class SavageEntity extends PathfinderMob {
         }
     }
 
+    /** Найближчий гравець у творчому режимі — тоді завдання зі свічками й домом можна пропустити. */
+    private boolean creativeNear() {
+        Player p = level().getNearestPlayer(this, 150.0);
+        return p != null && p.isCreative() && !p.isSpectator();
+    }
+
     private BlockPos templeInside() {
         return new BlockPos(site.getX(), site.getY(), site.getZ() + 1);
     }
@@ -1345,12 +1351,24 @@ public class SavageEntity extends PathfinderMob {
             else if (m > 22000L) sl.setDayTime(base + 24000L + 13000L);
         }
         if (timer == 100) say("Я скоро повернуся.");
-        if (timer >= 120) setStage(CANDLE_AWAY);
+        if (timer >= 120) {
+            if (creativeNear()) {
+                lightAllCandles(); // у творчому режимі гру зі свічками можна пропустити
+                setStage(CANDLE_BACK);
+            } else {
+                setStage(CANDLE_AWAY);
+            }
+        }
     }
 
     private void tickCandleAway() {
         BlockPos away = new BlockPos(site.getX(), site.getY(), site.getZ() - 11);
         if (!near(away, 2.0)) stepToward(away, SPEED_WALK_BPS);
+        if (timer % 20 == 5 && creativeNear()) {
+            lightAllCandles();
+            setStage(CANDLE_BACK);
+            return;
+        }
         if (timer % 20 == 10 && random.nextInt(3) == 0) extinguishRandom();
         if (timer >= CANDLE_GAME_TICKS) setStage(CANDLE_BACK);
     }
